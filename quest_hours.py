@@ -14,6 +14,7 @@ Dependencies on Ubuntu/Debian:
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import sqlite3
@@ -33,6 +34,7 @@ from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 APP_ID = "io.github.example.QuestHours"
 APP_NAME = "Quest Hours"
+RGB = tuple[float, float, float]
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,39 @@ class Session:
     ended_at: str
     duration_seconds: int
     note: str
+
+
+@dataclass(frozen=True)
+class TerrainProfile:
+    biome_name: str
+    vegetation: str
+    difficulty_name: str
+    difficulty_rank: int
+    seed: int
+    rise: float
+    curve: float
+    wave_a: float
+    wave_b: float
+    sky_top: RGB
+    sky_mid: RGB
+    sky_low: RGB
+    sun: RGB
+    cloud: RGB
+    surface: RGB
+    surface_highlight: RGB
+    earth_a: RGB
+    earth_b: RGB
+    deep_a: RGB
+    deep_b: RGB
+    path_a: RGB
+    path_b: RGB
+    path_glow: RGB
+    trunk: RGB
+    trunk_highlight: RGB
+    foliage_a: RGB
+    foliage_b: RGB
+    obstacle_a: RGB
+    obstacle_b: RGB
 
 
 class Store:
@@ -216,14 +251,17 @@ class BlockyQuestScene(Gtk.DrawingArea):
     graphics asset-free and easy to hack while still giving the app a game-like feel.
     """
 
-    BASE_WIDTH = 920
+    BASE_WIDTH = 2600
     BASE_HEIGHT = 360
     BLOCK = 16
+    ROUTE_START_X = 72
+    ROUTE_END_MARGIN = 148
 
     def __init__(self) -> None:
         super().__init__()
         self.zoom = 1.0
         self.project_name = "Choose a project"
+        self.terrain = terrain_profile_for_label(self.project_name)
         self.total_seconds = 0
         self.level = 1
         self.level_fraction = 0.0
@@ -242,6 +280,8 @@ class BlockyQuestScene(Gtk.DrawingArea):
         level_fraction: float,
         running: bool,
     ) -> None:
+        if project_name != self.project_name:
+            self.terrain = terrain_profile_for_label(project_name)
         self.project_name = project_name
         self.total_seconds = max(0, int(total_seconds))
         self.level = max(1, int(level))
@@ -250,7 +290,7 @@ class BlockyQuestScene(Gtk.DrawingArea):
         self.queue_draw()
 
     def set_zoom(self, zoom: float) -> None:
-        self.zoom = min(3.0, max(0.5, float(zoom)))
+        self.zoom = min(3.0, max(0.18, float(zoom)))
         self.update_canvas_size()
         self.queue_draw()
 
@@ -265,6 +305,7 @@ class BlockyQuestScene(Gtk.DrawingArea):
         self.draw_hill(cr)
         self.draw_forest(cr)
         self.draw_path(cr)
+        self.draw_landmarks(cr)
         self.draw_goal_gate(cr)
         self.draw_climber(cr)
         self.draw_hud(cr)
@@ -293,62 +334,97 @@ class BlockyQuestScene(Gtk.DrawingArea):
         cr.show_text(value)
 
     # ---------- Scene pieces ----------
+    def route_end_x(self) -> float:
+        return self.BASE_WIDTH - self.ROUTE_END_MARGIN
+
+    def route_length(self) -> float:
+        return self.route_end_x() - self.ROUTE_START_X
+
     def hill_y(self, x: float) -> int:
-        progress = min(1.0, max(0.0, x / (self.BASE_WIDTH - 120)))
-        rise = 230 * (progress ** 0.88)
-        wave = 12 * math.sin(x / 70) + 7 * math.sin(x / 34)
+        terrain = self.terrain
+        progress = min(1.0, max(0.0, x / self.route_end_x()))
+        phase_a = terrain.seed % 157
+        phase_b = (terrain.seed >> 8) % 211
+        rise = terrain.rise * (progress ** terrain.curve)
+        wave = terrain.wave_a * math.sin((x + phase_a) / 70)
+        wave += terrain.wave_b * math.sin((x + phase_b) / 34)
+        wave += terrain.difficulty_rank * 2.1 * math.sin((x + phase_a + phase_b) / 19)
         y = 330 - rise + wave
-        return max(80, round(y / self.BLOCK) * self.BLOCK)
+        return max(64, round(y / self.BLOCK) * self.BLOCK)
 
     def draw_sky(self, cr) -> None:
+        terrain = self.terrain
         # Blocky vertical sky bands.
-        self.rect(cr, 0, 0, self.BASE_WIDTH, self.BASE_HEIGHT, (0.50, 0.75, 0.96))
-        for y, shade in [(0, 0.58), (48, 0.54), (96, 0.50), (144, 0.47)]:
-            self.rect(cr, 0, y, self.BASE_WIDTH, 48, (shade, 0.78, 0.98))
+        self.rect(cr, 0, 0, self.BASE_WIDTH, self.BASE_HEIGHT, terrain.sky_low)
+        for y, color in [
+            (0, terrain.sky_top),
+            (48, terrain.sky_top),
+            (96, terrain.sky_mid),
+            (144, terrain.sky_low),
+        ]:
+            self.rect(cr, 0, y, self.BASE_WIDTH, 48, color)
 
         # Square sun.
-        self.rect(cr, 724, 28, 56, 56, (1.00, 0.86, 0.22))
-        self.rect(cr, 740, 44, 24, 24, (1.00, 0.96, 0.43))
+        sun_x = 520 + (terrain.seed % 7) * 18
+        sun_y = 24 + ((terrain.seed >> 5) % 3) * 10
+        self.rect(cr, sun_x, sun_y, 56, 56, terrain.sun)
+        self.rect(cr, sun_x + 16, sun_y + 16, 24, 24, lighten(terrain.sun, 0.14))
 
         # Square clouds.
-        for x, y in [(80, 46), (320, 34), (520, 78)]:
-            self.rect(cr, x, y, 48, 18, (0.93, 0.97, 1.00))
-            self.rect(cr, x + 20, y - 12, 48, 18, (0.98, 1.00, 1.00))
-            self.rect(cr, x + 54, y, 38, 18, (0.90, 0.95, 1.00))
+        cloud_positions = [
+            (80, 46),
+            (320, 34),
+            (520, 78),
+            (820, 44),
+            (1110, 76),
+            (1430, 36),
+            (1740, 82),
+            (2060, 48),
+            (2320, 76),
+        ]
+        for i, (x, y) in enumerate(cloud_positions):
+            jitter = ((terrain.seed >> (i * 7)) % 26) - 13
+            self.rect(cr, x + jitter, y, 48, 18, terrain.cloud)
+            self.rect(cr, x + 20 + jitter, y - 12, 48, 18, lighten(terrain.cloud, 0.07))
+            self.rect(cr, x + 54 + jitter, y, 38, 18, darken(terrain.cloud, 0.04))
 
     def draw_hill(self, cr) -> None:
         block = self.BLOCK
+        terrain = self.terrain
         for x in range(-block, self.BASE_WIDTH + block, block):
             top = self.hill_y(x)
             for y in range(top, self.BASE_HEIGHT + block, block):
                 # Top grass block, dirt underneath, stone near bottom.
                 if y == top:
-                    color = (0.25, 0.62, 0.20)
+                    color = terrain.surface
                     self.rect(cr, x, y, block, block, color)
-                    self.rect(cr, x, y, block, 4, (0.43, 0.78, 0.23))
+                    self.rect(cr, x, y, block, 4, terrain.surface_highlight)
                 elif y < top + 58:
-                    color = (0.45, 0.27, 0.12) if ((x // block + y // block) % 2) else (0.53, 0.33, 0.16)
+                    color = terrain.earth_a if ((x // block + y // block) % 2) else terrain.earth_b
                     self.rect(cr, x, y, block, block, color)
                 elif y > self.BASE_HEIGHT - 56:
-                    color = (0.36, 0.36, 0.35) if ((x // block + y // block) % 2) else (0.28, 0.28, 0.27)
+                    color = terrain.deep_a if ((x // block + y // block) % 2) else terrain.deep_b
                     self.rect(cr, x, y, block, block, color)
                 else:
-                    color = (0.39, 0.24, 0.11) if ((x // block + y // block) % 2) else (0.47, 0.29, 0.13)
+                    color = (
+                        darken(terrain.earth_a, 0.05)
+                        if ((x // block + y // block) % 2)
+                        else darken(terrain.earth_b, 0.05)
+                    )
                     self.rect(cr, x, y, block, block, color)
 
     def draw_tree(self, cr, x: int, size: int = 1) -> None:
         block = self.BLOCK
+        terrain = self.terrain
         ground = self.hill_y(x)
         trunk_w = block * size
         trunk_h = block * 3 * size
         trunk_x = x - trunk_w / 2
         trunk_y = ground - trunk_h
-        self.rect(cr, trunk_x, trunk_y, trunk_w, trunk_h, (0.34, 0.18, 0.08))
-        self.rect(cr, trunk_x + trunk_w * 0.45, trunk_y, trunk_w * 0.25, trunk_h, (0.46, 0.25, 0.11))
+        self.rect(cr, trunk_x, trunk_y, trunk_w, trunk_h, terrain.trunk)
+        self.rect(cr, trunk_x + trunk_w * 0.45, trunk_y, trunk_w * 0.25, trunk_h, terrain.trunk_highlight)
 
         leaf = block * size
-        leaf_color_a = (0.07, 0.36, 0.13)
-        leaf_color_b = (0.11, 0.49, 0.18)
         start_y = trunk_y - leaf * 3
         pattern = [
             (-1, 0), (0, 0), (1, 0),
@@ -363,39 +439,140 @@ class BlockyQuestScene(Gtk.DrawingArea):
                 start_y + dy * leaf,
                 leaf,
                 leaf,
-                leaf_color_a if i % 2 else leaf_color_b,
+                terrain.foliage_a if i % 2 else terrain.foliage_b,
             )
 
-    def draw_forest(self, cr) -> None:
-        for x, size in [(70, 1), (128, 1), (206, 1), (292, 1), (376, 1), (468, 1), (580, 1), (702, 1), (805, 1)]:
-            # Keep the route visible by making the nearest trees small and sparse.
+        if terrain.vegetation == "snow_pine":
+            for dx in (-1, 0, 1):
+                self.rect(cr, x + dx * leaf - leaf / 2, start_y - 2, leaf, 5, (0.92, 0.97, 1.00))
+
+    def draw_cactus(self, cr, x: int, size: int = 1) -> None:
+        block = self.BLOCK
+        terrain = self.terrain
+        ground = self.hill_y(x)
+        w = block * size
+        h = block * 4 * size
+        base_x = x - w / 2
+        top_y = ground - h
+        self.rect(cr, base_x, top_y, w, h, terrain.foliage_a)
+        self.rect(cr, base_x + w * 0.55, top_y, w * 0.25, h, terrain.foliage_b)
+        self.rect(cr, base_x - block, top_y + block, block, block * 2, terrain.foliage_a)
+        self.rect(cr, base_x + w, top_y + block * 2, block, block * 2, terrain.foliage_a)
+
+    def draw_crystal_cluster(self, cr, x: int, size: int = 1) -> None:
+        block = self.BLOCK
+        terrain = self.terrain
+        ground = self.hill_y(x)
+        for i, height in enumerate((3, 4, 2)):
+            crystal_x = x + (i - 1) * block * size
+            self.rect(
+                cr,
+                crystal_x,
+                ground - height * block * size,
+                block * size,
+                height * block * size,
+                terrain.foliage_a,
+            )
+            self.rect(
+                cr,
+                crystal_x + block * size * 0.45,
+                ground - height * block * size,
+                block * size * 0.35,
+                height * block * size,
+                terrain.foliage_b,
+            )
+            self.rect(
+                cr,
+                crystal_x,
+                ground - (height + 1) * block * size,
+                block * size,
+                block * size,
+                lighten(terrain.foliage_b, 0.12),
+            )
+
+    def draw_dead_tree(self, cr, x: int, size: int = 1) -> None:
+        block = self.BLOCK
+        terrain = self.terrain
+        ground = self.hill_y(x)
+        trunk_h = block * 4 * size
+        trunk_w = block * size
+        trunk_x = x - trunk_w / 2
+        trunk_y = ground - trunk_h
+        self.rect(cr, trunk_x, trunk_y, trunk_w, trunk_h, terrain.trunk)
+        self.rect(cr, trunk_x - block, trunk_y + block, block * 2, block, terrain.trunk_highlight)
+        self.rect(cr, trunk_x + trunk_w - 2, trunk_y + block * 2, block * 2, block, terrain.trunk_highlight)
+
+    def draw_vegetation(self, cr, x: int, size: int = 1) -> None:
+        if self.terrain.vegetation == "cactus":
+            self.draw_cactus(cr, x, size)
+        elif self.terrain.vegetation == "crystal":
+            self.draw_crystal_cluster(cr, x, size)
+        elif self.terrain.vegetation == "dead":
+            self.draw_dead_tree(cr, x, size)
+        else:
             self.draw_tree(cr, x, size)
+
+    def draw_forest(self, cr) -> None:
+        terrain = self.terrain
+        count = 18 + ((terrain.seed >> 3) % 8)
+        spacing = self.route_length() / max(1, count - 1)
+        for i in range(count):
+            # Keep the route visible by making the nearest trees small and sparse.
+            jitter = ((terrain.seed >> (i + 5)) % 37) - 18
+            x = round(self.ROUTE_START_X + i * spacing + jitter)
+            size = 1 + (1 if terrain.difficulty_rank <= 2 and i % 5 == 0 else 0)
+            self.draw_vegetation(cr, x, size)
 
     def draw_path(self, cr) -> None:
         # Stepped path made of light dirt blocks.
         block = self.BLOCK
-        for x in range(48, 826, block):
+        terrain = self.terrain
+        start_x = int(self.ROUTE_START_X - block)
+        end_x = int(self.route_end_x() + block)
+        for x in range(start_x, end_x, block):
             y = self.hill_y(x) - 2
-            color = (0.72, 0.52, 0.25) if (x // block) % 2 else (0.65, 0.45, 0.22)
+            color = terrain.path_a if (x // block) % 2 else terrain.path_b
             self.rect(cr, x, y, block, 6, color)
 
         # Already-climbed path glow.
-        end_x = 60 + self.level_fraction * 748
-        for x in range(48, int(end_x), block):
+        progress_x = self.ROUTE_START_X + self.level_fraction * self.route_length()
+        for x in range(start_x, int(progress_x), block):
             y = self.hill_y(x) - 6
-            self.rect(cr, x, y, block, 5, (0.95, 0.74, 0.18))
+            self.rect(cr, x, y, block, 5, terrain.path_glow)
+
+    def draw_landmarks(self, cr) -> None:
+        terrain = self.terrain
+        block = self.BLOCK
+        count = 4 + terrain.difficulty_rank * 2
+        spacing = self.route_length() / max(1, count - 1)
+        for i in range(count):
+            x = self.ROUTE_START_X + 96 + i * spacing
+            x += ((terrain.seed >> (i * 6 + 9)) % 49) - 24
+            y = self.hill_y(x)
+            variant = (terrain.seed >> (i * 4)) % 3
+            if variant == 0:
+                self.rect(cr, x - block, y - block, block * 2, block, terrain.obstacle_a)
+                self.rect(cr, x, y - block * 2, block, block, terrain.obstacle_b)
+            elif variant == 1:
+                self.rect(cr, x - block / 2, y - block * 3, block, block * 3, terrain.obstacle_a)
+                self.rect(cr, x - block, y - block * 4, block * 2, block, terrain.obstacle_b)
+            else:
+                self.rect(cr, x - block, y - block * 2, block, block * 2, terrain.obstacle_a)
+                self.rect(cr, x, y - block * 3, block, block * 3, terrain.obstacle_b)
+                self.rect(cr, x + block, y - block, block, block, lighten(terrain.obstacle_b, 0.10))
 
     def draw_goal_gate(self, cr) -> None:
-        x = 820
+        terrain = self.terrain
+        x = self.route_end_x()
         y = self.hill_y(x) - 64
-        self.rect(cr, x, y, 12, 64, (0.43, 0.24, 0.10))
-        self.rect(cr, x + 52, y, 12, 64, (0.43, 0.24, 0.10))
-        self.rect(cr, x - 4, y, 72, 12, (0.54, 0.33, 0.14))
-        self.rect(cr, x + 10, y - 24, 44, 24, (0.92, 0.73, 0.18))
+        self.rect(cr, x, y, 12, 64, terrain.trunk)
+        self.rect(cr, x + 52, y, 12, 64, terrain.trunk)
+        self.rect(cr, x - 4, y, 72, 12, terrain.trunk_highlight)
+        self.rect(cr, x + 10, y - 24, 44, 24, terrain.path_glow)
         self.text(cr, "NEXT", x + 12, y - 7, 12, (0.16, 0.11, 0.04))
 
     def climber_position(self) -> tuple[float, float]:
-        x = 60 + self.level_fraction * 748
+        x = self.ROUTE_START_X + self.level_fraction * self.route_length()
         y = self.hill_y(x) - 44
         # Tiny bob while running so it feels alive.
         if self.running:
@@ -433,21 +610,23 @@ class BlockyQuestScene(Gtk.DrawingArea):
 
     def draw_hud(self, cr) -> None:
         # Pixel panel at the top-left.
-        self.rect(cr, 18, 18, 260, 72, (0.08, 0.10, 0.11))
-        self.rect(cr, 22, 22, 252, 64, (0.18, 0.24, 0.27))
+        terrain = self.terrain
+        self.rect(cr, 18, 18, 304, 86, (0.08, 0.10, 0.11))
+        self.rect(cr, 22, 22, 296, 78, (0.18, 0.24, 0.27))
         project = self.project_name if len(self.project_name) <= 24 else self.project_name[:21] + "..."
         self.text(cr, project, 36, 46, 16, (0.94, 0.98, 1.00))
-        self.text(cr, f"Level {self.level} mountain", 36, 70, 14, (0.96, 0.81, 0.25))
+        self.text(cr, terrain.biome_name, 36, 68, 13, terrain.path_glow)
+        self.text(cr, f"Level {self.level} · {terrain.difficulty_name}", 36, 88, 13, (0.94, 0.98, 1.00))
 
         hours = self.total_seconds / 3600
-        self.rect(cr, 320, 22, 240, 28, (0.08, 0.10, 0.11))
-        self.rect(cr, 324, 26, 232 * self.level_fraction, 20, (0.95, 0.72, 0.17))
-        self.outline_rect(cr, 320, 22, 240, 28, (0.03, 0.04, 0.04))
-        self.text(cr, f"{hours:.1f} total hours", 326, 72, 14, (0.08, 0.10, 0.11))
+        self.rect(cr, 344, 22, 240, 28, (0.08, 0.10, 0.11))
+        self.rect(cr, 348, 26, 232 * self.level_fraction, 20, terrain.path_glow)
+        self.outline_rect(cr, 344, 22, 240, 28, (0.03, 0.04, 0.04))
+        self.text(cr, f"{hours:.1f} total hours", 350, 72, 14, (0.08, 0.10, 0.11))
 
         if self.running:
-            self.text(cr, "LIVE QUEST", 796, 34, 14, (0.15, 0.08, 0.05))
-            self.rect(cr, 776, 18, 12, 12, (0.94, 0.20, 0.12))
+            self.text(cr, "LIVE QUEST", 628, 34, 14, (0.15, 0.08, 0.05))
+            self.rect(cr, 608, 18, 12, 12, (0.94, 0.20, 0.12))
 
 
 class QuestHoursWindow(Adw.ApplicationWindow):
@@ -458,8 +637,10 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.store = Store()
         self.current_project_id: Optional[int] = None
         self.running = False
+        self.paused = False
         self.session_start_wall: Optional[datetime] = None
         self.session_start_monotonic: Optional[float] = None
+        self.session_accumulated_seconds = 0
         self.timer_id: Optional[int] = None
         self.goal_notified = False
         self.project_rows: dict[int, Gtk.ListBoxRow] = {}
@@ -574,6 +755,9 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         zoom_reset = Gtk.Button(label="Reset")
         zoom_reset.set_tooltip_text("Reset zoom")
         zoom_reset.connect("clicked", self.on_zoom_reset)
+        zoom_fit = Gtk.Button(label="Fit map")
+        zoom_fit.set_tooltip_text("Show the whole terrain")
+        zoom_fit.connect("clicked", self.on_zoom_fit)
         zoom_in = Gtk.Button(label="+")
         zoom_in.set_tooltip_text("Zoom in")
         zoom_in.connect("clicked", self.on_zoom_in)
@@ -581,10 +765,11 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         world_header.append(self.zoom_label)
         world_header.append(zoom_out)
         world_header.append(zoom_reset)
+        world_header.append(zoom_fit)
         world_header.append(zoom_in)
         world_card.append(world_header)
 
-        world_hint = Gtk.Label(label="The climber moves up the forest hill as your project XP grows.")
+        world_hint = Gtk.Label(label="The climber travels across a long generated terrain. Use Fit map to see the whole route.")
         world_hint.set_margin_start(12)
         world_hint.set_margin_end(12)
         world_hint.set_xalign(0)
@@ -639,11 +824,15 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.start_button = Gtk.Button(label="Start Quest")
         self.start_button.add_css_class("suggested-action")
         self.start_button.connect("clicked", self.on_start)
+        self.pause_button = Gtk.Button(label="Pause")
+        self.pause_button.connect("clicked", self.on_pause_resume)
+        self.pause_button.set_sensitive(False)
         self.stop_button = Gtk.Button(label="Stop & Save")
         self.stop_button.add_css_class("destructive-action")
         self.stop_button.connect("clicked", self.on_stop)
         self.stop_button.set_sensitive(False)
         controls.append(self.start_button)
+        controls.append(self.pause_button)
         controls.append(self.stop_button)
         timer_card.append(controls)
 
@@ -711,7 +900,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.select_project(project_id)
 
     def on_project_selected(self, _listbox: Gtk.ListBox, row: Optional[Gtk.ListBoxRow]) -> None:
-        if row is None or self.running:
+        if row is None or self.running or self.paused:
             return
         project_id = getattr(row, "project_id", None)
         if isinstance(project_id, int):
@@ -719,23 +908,53 @@ class QuestHoursWindow(Adw.ApplicationWindow):
             self.update_project_details()
 
     def on_start(self, _button: Gtk.Button) -> None:
-        if self.running:
+        if self.running or self.paused:
             return
         if self.current_project_id is None:
             self.motivation_label.set_text("Create or select a project first.")
             return
 
         self.running = True
+        self.paused = False
         self.goal_notified = False
+        self.session_accumulated_seconds = 0
         self.session_start_wall = datetime.now()
         self.session_start_monotonic = time.monotonic()
         self.timer_id = GLib.timeout_add_seconds(1, self.on_tick)
         self.project_list.set_sensitive(False)
         self.project_entry.set_sensitive(False)
         self.start_button.set_sensitive(False)
+        self.pause_button.set_sensitive(True)
+        self.pause_button.set_label("Pause")
         self.stop_button.set_sensitive(True)
         self.motivation_label.set_text("Quest started. Stay in the dungeon until the timer earns you XP.")
         self.on_tick()
+
+    def on_pause_resume(self, _button: Gtk.Button) -> None:
+        if self.running:
+            self.session_accumulated_seconds = self.current_session_elapsed()
+            self.running = False
+            self.paused = True
+            self.session_start_monotonic = None
+            if self.timer_id is not None:
+                GLib.source_remove(self.timer_id)
+            self.timer_id = None
+            self.pause_button.set_label("Resume")
+            self.motivation_label.set_text("Quest paused. Resume when you are back on task.")
+            self.update_timer(self.session_accumulated_seconds)
+            goal_seconds = int(self.goal_spin.get_value()) * 60
+            if goal_seconds > 0:
+                self.session_progress.set_fraction(min(1.0, self.session_accumulated_seconds / goal_seconds))
+            return
+
+        if self.paused:
+            self.running = True
+            self.paused = False
+            self.session_start_monotonic = time.monotonic()
+            self.timer_id = GLib.timeout_add_seconds(1, self.on_tick)
+            self.pause_button.set_label("Pause")
+            self.motivation_label.set_text("Quest resumed. Active time is counting again.")
+            self.on_tick()
 
     def on_stop(self, _button: Gtk.Button) -> None:
         self.stop_running_session(save=True)
@@ -743,9 +962,18 @@ class QuestHoursWindow(Adw.ApplicationWindow):
     def on_tick(self) -> bool:
         if not self.running or self.session_start_monotonic is None:
             return False
-        elapsed = int(time.monotonic() - self.session_start_monotonic)
+        elapsed = self.current_session_elapsed()
         self.update_timer(elapsed)
+        self.update_session_goal_progress(elapsed)
+        return True
 
+    def current_session_elapsed(self) -> int:
+        elapsed = self.session_accumulated_seconds
+        if self.running and self.session_start_monotonic is not None:
+            elapsed += int(time.monotonic() - self.session_start_monotonic)
+        return max(0, elapsed)
+
+    def update_session_goal_progress(self, elapsed: int) -> None:
         goal_seconds = int(self.goal_spin.get_value()) * 60
         if goal_seconds > 0:
             self.session_progress.set_fraction(min(1.0, elapsed / goal_seconds))
@@ -756,7 +984,6 @@ class QuestHoursWindow(Adw.ApplicationWindow):
                 self.notify_goal_complete()
             elif not self.goal_notified:
                 self.motivation_label.set_text(f"{format_duration_short(remaining)} until this quest goal is complete.")
-        return True
 
     def close_request(self, *_args) -> bool:
         # Save a running session on close, so accidental window closes do not erase progress.
@@ -764,11 +991,9 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         return False
 
     def stop_running_session(self, save: bool) -> None:
-        if not self.running:
+        if not self.running and not self.paused:
             return
-        elapsed = 0
-        if self.session_start_monotonic is not None:
-            elapsed = int(time.monotonic() - self.session_start_monotonic)
+        elapsed = self.current_session_elapsed()
 
         if self.timer_id is not None:
             GLib.source_remove(self.timer_id)
@@ -789,12 +1014,16 @@ class QuestHoursWindow(Adw.ApplicationWindow):
             self.motivation_label.set_text("Session stopped.")
 
         self.running = False
+        self.paused = False
         self.session_start_wall = None
         self.session_start_monotonic = None
+        self.session_accumulated_seconds = 0
         self.note_entry.set_text("")
         self.project_list.set_sensitive(True)
         self.project_entry.set_sensitive(True)
         self.start_button.set_sensitive(True)
+        self.pause_button.set_label("Pause")
+        self.pause_button.set_sensitive(False)
         self.stop_button.set_sensitive(False)
         self.update_timer(0)
         self.session_progress.set_fraction(0.0)
@@ -818,6 +1047,11 @@ class QuestHoursWindow(Adw.ApplicationWindow):
 
     def on_zoom_reset(self, _button: Gtk.Button) -> None:
         self.quest_scene.set_zoom(1.0)
+        self.update_zoom_label()
+
+    def on_zoom_fit(self, _button: Gtk.Button) -> None:
+        available_width = max(320, self.quest_scene_scroller.get_allocated_width() - 28)
+        self.quest_scene.set_zoom(available_width / self.quest_scene.BASE_WIDTH)
         self.update_zoom_label()
 
     def update_zoom_label(self) -> None:
@@ -874,8 +1108,8 @@ class QuestHoursWindow(Adw.ApplicationWindow):
 
         self.project_title.set_text(project.name)
         total_seconds = project.total_seconds
-        if self.running and self.session_start_monotonic is not None:
-            total_seconds += int(time.monotonic() - self.session_start_monotonic)
+        if self.running or self.paused:
+            total_seconds += self.current_session_elapsed()
 
         self.total_card.value_label.set_text(format_duration_short(total_seconds))  # type: ignore[attr-defined]
 
@@ -952,6 +1186,223 @@ class QuestHoursApp(Adw.Application):
 
 
 # ---------- Helpers ----------
+def clamp_color(value: float) -> float:
+    return min(1.0, max(0.0, value))
+
+
+def lighten(rgb: RGB, amount: float) -> RGB:
+    return (
+        clamp_color(rgb[0] + amount),
+        clamp_color(rgb[1] + amount),
+        clamp_color(rgb[2] + amount),
+    )
+
+
+def darken(rgb: RGB, amount: float) -> RGB:
+    return (
+        clamp_color(rgb[0] - amount),
+        clamp_color(rgb[1] - amount),
+        clamp_color(rgb[2] - amount),
+    )
+
+
+def terrain_profile_for_label(label: str) -> TerrainProfile:
+    normalized = label.strip().casefold() or "choose a project"
+    seed = int.from_bytes(hashlib.blake2b(normalized.encode("utf-8"), digest_size=8).digest(), "big")
+    difficulty_names = ["Gentle", "Steady", "Rugged", "Severe", "Legendary"]
+    difficulty_seed = seed ^ (seed >> 11) ^ (len(normalized) * 131)
+    difficulty_score = difficulty_seed % 10 + 1
+    difficulty_rank = (difficulty_score + 1) // 2
+    difficulty_name = f"{difficulty_names[difficulty_rank - 1]} trail {difficulty_score}/10"
+    difficulty_push = difficulty_rank - 1
+
+    themes = [
+        (
+            "Pine Ridge",
+            "pine",
+            (0.58, 0.78, 0.96),
+            (0.50, 0.75, 0.96),
+            (0.45, 0.70, 0.92),
+            (1.00, 0.86, 0.22),
+            (0.93, 0.97, 1.00),
+            (0.25, 0.62, 0.20),
+            (0.43, 0.78, 0.23),
+            (0.45, 0.27, 0.12),
+            (0.53, 0.33, 0.16),
+            (0.36, 0.36, 0.35),
+            (0.28, 0.28, 0.27),
+            (0.72, 0.52, 0.25),
+            (0.65, 0.45, 0.22),
+            (0.95, 0.74, 0.18),
+            (0.34, 0.18, 0.08),
+            (0.46, 0.25, 0.11),
+            (0.07, 0.36, 0.13),
+            (0.11, 0.49, 0.18),
+            (0.43, 0.43, 0.42),
+            (0.25, 0.25, 0.24),
+        ),
+        (
+            "Frost Pass",
+            "snow_pine",
+            (0.71, 0.86, 0.98),
+            (0.62, 0.80, 0.93),
+            (0.55, 0.72, 0.86),
+            (1.00, 0.78, 0.34),
+            (0.96, 0.99, 1.00),
+            (0.78, 0.88, 0.92),
+            (0.94, 0.98, 1.00),
+            (0.42, 0.46, 0.49),
+            (0.50, 0.55, 0.58),
+            (0.30, 0.38, 0.43),
+            (0.22, 0.30, 0.36),
+            (0.62, 0.66, 0.67),
+            (0.53, 0.58, 0.61),
+            (0.64, 0.88, 1.00),
+            (0.30, 0.21, 0.15),
+            (0.44, 0.31, 0.22),
+            (0.10, 0.31, 0.28),
+            (0.15, 0.45, 0.42),
+            (0.82, 0.92, 0.96),
+            (0.50, 0.66, 0.76),
+        ),
+        (
+            "Red Canyon",
+            "cactus",
+            (0.75, 0.82, 0.92),
+            (0.86, 0.69, 0.54),
+            (0.92, 0.58, 0.37),
+            (1.00, 0.72, 0.24),
+            (0.96, 0.88, 0.76),
+            (0.62, 0.30, 0.17),
+            (0.82, 0.48, 0.23),
+            (0.50, 0.21, 0.11),
+            (0.60, 0.27, 0.13),
+            (0.37, 0.22, 0.18),
+            (0.29, 0.17, 0.14),
+            (0.79, 0.55, 0.29),
+            (0.68, 0.43, 0.22),
+            (1.00, 0.66, 0.20),
+            (0.37, 0.20, 0.08),
+            (0.50, 0.28, 0.12),
+            (0.21, 0.46, 0.25),
+            (0.31, 0.60, 0.32),
+            (0.52, 0.18, 0.13),
+            (0.31, 0.11, 0.09),
+        ),
+        (
+            "Crystal Crags",
+            "crystal",
+            (0.50, 0.70, 0.89),
+            (0.44, 0.64, 0.82),
+            (0.36, 0.56, 0.75),
+            (0.97, 0.86, 0.42),
+            (0.86, 0.93, 0.99),
+            (0.30, 0.42, 0.54),
+            (0.42, 0.58, 0.68),
+            (0.27, 0.31, 0.39),
+            (0.34, 0.38, 0.47),
+            (0.18, 0.24, 0.31),
+            (0.14, 0.19, 0.25),
+            (0.50, 0.48, 0.64),
+            (0.40, 0.38, 0.54),
+            (0.61, 0.95, 0.93),
+            (0.28, 0.23, 0.20),
+            (0.42, 0.34, 0.28),
+            (0.29, 0.77, 0.80),
+            (0.47, 0.95, 0.92),
+            (0.35, 0.63, 0.76),
+            (0.18, 0.35, 0.48),
+        ),
+        (
+            "Ashen Volcano",
+            "dead",
+            (0.47, 0.49, 0.55),
+            (0.42, 0.43, 0.47),
+            (0.34, 0.35, 0.38),
+            (0.96, 0.39, 0.13),
+            (0.70, 0.70, 0.72),
+            (0.18, 0.18, 0.18),
+            (0.31, 0.30, 0.28),
+            (0.21, 0.16, 0.14),
+            (0.30, 0.22, 0.18),
+            (0.12, 0.12, 0.12),
+            (0.08, 0.08, 0.08),
+            (0.44, 0.19, 0.13),
+            (0.35, 0.14, 0.10),
+            (1.00, 0.35, 0.11),
+            (0.24, 0.14, 0.10),
+            (0.34, 0.20, 0.14),
+            (0.48, 0.45, 0.38),
+            (0.62, 0.56, 0.43),
+            (0.77, 0.20, 0.08),
+            (0.36, 0.08, 0.05),
+        ),
+    ]
+
+    theme = themes[(seed >> 5) % len(themes)]
+    (
+        biome_name,
+        vegetation,
+        sky_top,
+        sky_mid,
+        sky_low,
+        sun,
+        cloud,
+        surface,
+        surface_highlight,
+        earth_a,
+        earth_b,
+        deep_a,
+        deep_b,
+        path_a,
+        path_b,
+        path_glow,
+        trunk,
+        trunk_highlight,
+        foliage_a,
+        foliage_b,
+        obstacle_a,
+        obstacle_b,
+    ) = theme
+
+    rise = 188 + difficulty_push * 18 + ((seed >> 12) % 24)
+    curve = 0.78 + difficulty_push * 0.04 + ((seed >> 16) % 8) / 100
+    wave_a = 7 + difficulty_push * 2 + ((seed >> 20) % 5)
+    wave_b = 4 + difficulty_push + ((seed >> 24) % 4)
+
+    return TerrainProfile(
+        biome_name=biome_name,
+        vegetation=vegetation,
+        difficulty_name=difficulty_name,
+        difficulty_rank=difficulty_rank,
+        seed=seed,
+        rise=rise,
+        curve=curve,
+        wave_a=wave_a,
+        wave_b=wave_b,
+        sky_top=sky_top,
+        sky_mid=sky_mid,
+        sky_low=sky_low,
+        sun=sun,
+        cloud=cloud,
+        surface=surface,
+        surface_highlight=surface_highlight,
+        earth_a=earth_a,
+        earth_b=earth_b,
+        deep_a=deep_a,
+        deep_b=deep_b,
+        path_a=path_a,
+        path_b=path_b,
+        path_glow=path_glow,
+        trunk=trunk,
+        trunk_highlight=trunk_highlight,
+        foliage_a=foliage_a,
+        foliage_b=foliage_b,
+        obstacle_a=obstacle_a,
+        obstacle_b=obstacle_b,
+    )
+
+
 def level_from_xp(xp: int) -> tuple[int, int, int]:
     """Return (level, previous_level_xp, next_level_xp). XP is minutes worked."""
     xp = max(0, xp)
