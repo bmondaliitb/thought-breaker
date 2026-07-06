@@ -471,6 +471,7 @@ class BlockyQuestScene(Gtk.DrawingArea):
         self.level_fraction = 0.0
         self.running = False
         self.session_milestones: list[SessionMilestone] = []
+        self.active_session_milestone: Optional[SessionMilestone] = None
         self.set_hexpand(True)
         self.set_vexpand(False)
         self.set_size_request(-1, 280)
@@ -485,6 +486,7 @@ class BlockyQuestScene(Gtk.DrawingArea):
         level_fraction: float,
         running: bool,
         session_milestones: Optional[list[SessionMilestone]] = None,
+        active_session_milestone: Optional[SessionMilestone] = None,
     ) -> None:
         total_seconds = max(0, int(total_seconds))
         level = max(1, int(level))
@@ -510,6 +512,7 @@ class BlockyQuestScene(Gtk.DrawingArea):
         self.level_fraction = min(1.0, max(0.0, float(level_fraction)))
         self.running = running
         self.session_milestones = list(session_milestones or [])
+        self.active_session_milestone = active_session_milestone
         self.queue_draw()
 
     def set_zoom(self, zoom: float) -> None:
@@ -528,6 +531,7 @@ class BlockyQuestScene(Gtk.DrawingArea):
             self.level_fraction,
             self.running,
             self.session_milestones,
+            self.active_session_milestone,
         )
 
     def update_canvas_size(self) -> None:
@@ -808,6 +812,8 @@ class BlockyQuestScene(Gtk.DrawingArea):
             self.text(cr, f"{i * 25}%", x - 14, y - 44, 9, (0.12, 0.09, 0.04))
 
         total = max(1, self.total_seconds)
+        if self.active_session_milestone is not None:
+            total = max(total, self.active_session_milestone.total_seconds)
         for index, milestone in enumerate(self.session_milestones):
             fraction = min(0.98, max(0.03, milestone.total_seconds / total))
             x = self.ROUTE_START_X + self.route_length() * fraction
@@ -819,6 +825,20 @@ class BlockyQuestScene(Gtk.DrawingArea):
             self.rect(cr, x - sign_width / 2, sign_y, sign_width, 24, terrain.path_glow)
             self.outline_rect(cr, x - sign_width / 2, sign_y, sign_width, 24, darken(terrain.trunk, 0.08))
             self.text(cr, label, x - sign_width / 2 + 9, sign_y + 17, 10, (0.12, 0.09, 0.04))
+
+        if self.active_session_milestone is not None:
+            milestone = self.active_session_milestone
+            fraction = min(0.98, max(0.03, milestone.total_seconds / total))
+            x = self.ROUTE_START_X + self.route_length() * fraction
+            y = self.hill_y(x)
+            label = milestone.name if len(milestone.name) <= 18 else milestone.name[:15] + "..."
+            sign_width = min(174, max(76, len(label) * 7 + 42))
+            sign_y = max(8, y - 138)
+            self.rect(cr, x - 6, y - 68, 12, 68, terrain.trunk)
+            self.rect(cr, x - sign_width / 2, sign_y, sign_width, 28, lighten(terrain.path_glow, 0.08))
+            self.outline_rect(cr, x - sign_width / 2, sign_y, sign_width, 28, darken(terrain.trunk, 0.08))
+            self.text(cr, "GOAL", x - sign_width / 2 + 9, sign_y + 11, 8, (0.12, 0.09, 0.04))
+            self.text(cr, label, x - sign_width / 2 + 38, sign_y + 19, 10, (0.12, 0.09, 0.04))
 
     def draw_goal_gate(self, cr) -> None:
         terrain = self.terrain
@@ -1106,6 +1126,14 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.session_progress.set_margin_end(18)
         timer_card.append(self.session_progress)
 
+        self.active_milestone_label = Gtk.Label(label="")
+        self.active_milestone_label.set_xalign(0)
+        self.active_milestone_label.set_margin_start(18)
+        self.active_milestone_label.set_margin_end(18)
+        self.active_milestone_label.add_css_class("dim-label")
+        self.active_milestone_label.set_visible(False)
+        timer_card.append(self.active_milestone_label)
+
         name_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         name_box.set_margin_start(18)
         name_box.set_margin_end(18)
@@ -1114,6 +1142,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.session_name_entry = Gtk.Entry()
         self.session_name_entry.set_placeholder_text("Milestone name")
         self.session_name_entry.set_hexpand(True)
+        self.session_name_entry.connect("changed", self.on_session_name_changed)
         name_box.append(name_label)
         name_box.append(self.session_name_entry)
         timer_card.append(name_box)
@@ -1181,6 +1210,9 @@ class QuestHoursWindow(Adw.ApplicationWindow):
     def on_default_goal_changed(self, spin: Gtk.SpinButton) -> None:
         self.default_goal_minutes = int(spin.get_value())
         self.store.set_setting("default_goal_minutes", str(self.default_goal_minutes))
+        self.update_active_milestone_label()
+        if self.running or self.paused:
+            self.update_project_details()
 
     # ---------- Events ----------
     def selected_project(self) -> Optional[Project]:
@@ -1290,6 +1322,35 @@ class QuestHoursWindow(Adw.ApplicationWindow):
                 self.project_entry.set_text(project.name)
             self.update_project_details()
 
+    def on_session_name_changed(self, _entry: Gtk.Entry) -> None:
+        self.update_active_milestone_label()
+        if self.running or self.paused:
+            self.update_project_details()
+
+    def active_milestone_name(self) -> str:
+        return self.session_name_entry.get_text().strip() or "Current quest"
+
+    def current_active_milestone(self, project: Project) -> Optional[SessionMilestone]:
+        if not self.running and not self.paused:
+            return None
+        elapsed = self.current_session_elapsed()
+        goal_seconds = max(0, int(self.goal_spin.get_value()) * 60)
+        target_seconds = project.total_seconds + max(goal_seconds, elapsed)
+        return SessionMilestone(name=self.active_milestone_name(), total_seconds=target_seconds)
+
+    def update_active_milestone_label(self) -> None:
+        if not self.running and not self.paused:
+            self.active_milestone_label.set_text("")
+            self.active_milestone_label.set_visible(False)
+            return
+
+        elapsed = self.current_session_elapsed()
+        goal_seconds = max(0, int(self.goal_spin.get_value()) * 60)
+        remaining = max(0, goal_seconds - elapsed)
+        status = "reached" if remaining == 0 else f"{format_duration_short(remaining)} to go"
+        self.active_milestone_label.set_text(f"Milestone: {self.active_milestone_name()} · {status}")
+        self.active_milestone_label.set_visible(True)
+
     def on_start(self, _button: Gtk.Button) -> None:
         if self.running or self.paused:
             return
@@ -1316,6 +1377,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.pause_button.set_label("Pause")
         self.stop_button.set_sensitive(True)
         self.motivation_label.set_text("Quest started. Stay in the dungeon until the timer earns you XP.")
+        self.update_active_milestone_label()
         self.on_tick()
 
     def on_pause_resume(self, _button: Gtk.Button) -> None:
@@ -1333,6 +1395,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
             goal_seconds = int(self.goal_spin.get_value()) * 60
             if goal_seconds > 0:
                 self.session_progress.set_fraction(min(1.0, self.session_accumulated_seconds / goal_seconds))
+            self.update_active_milestone_label()
             return
 
         if self.paused:
@@ -1342,6 +1405,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
             self.timer_id = GLib.timeout_add_seconds(1, self.on_tick)
             self.pause_button.set_label("Pause")
             self.motivation_label.set_text("Quest resumed. Active time is counting again.")
+            self.update_active_milestone_label()
             self.on_tick()
 
     def on_stop(self, _button: Gtk.Button) -> None:
@@ -1353,6 +1417,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         elapsed = self.current_session_elapsed()
         self.update_timer(elapsed)
         self.update_session_goal_progress(elapsed)
+        self.update_active_milestone_label()
         return True
 
     def current_session_elapsed(self) -> int:
@@ -1421,6 +1486,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.pause_button.set_label("Pause")
         self.pause_button.set_sensitive(False)
         self.stop_button.set_sensitive(False)
+        self.update_active_milestone_label()
         self.update_timer(0)
         self.session_progress.set_fraction(0.0)
         self.refresh_all()
@@ -1483,6 +1549,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.pause_button.set_label("Resume")
         self.stop_button.set_sensitive(True)
         self.update_timer(self.session_accumulated_seconds)
+        self.update_active_milestone_label()
         self.motivation_label.set_text("Restored unfinished quest. Resume or Stop & Save when ready.")
 
     def on_zoom_in(self, _button: Gtk.Button) -> None:
@@ -1587,6 +1654,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
             level_fraction,
             self.running,
             self.store.session_milestones(project.id),
+            self.current_active_milestone(project),
         )
 
         self.update_project_action_state()
