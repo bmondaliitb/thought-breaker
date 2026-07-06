@@ -34,6 +34,8 @@ from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 APP_ID = "io.github.example.QuestHours"
 APP_NAME = "Quest Hours"
+DEFAULT_WINDOW_WIDTH = 980
+DEFAULT_WINDOW_HEIGHT = 650
 RGB = tuple[float, float, float]
 
 
@@ -44,6 +46,7 @@ class Project:
     total_seconds: int
     session_count: int
     last_ended_at: Optional[str]
+    finished_at: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -106,7 +109,8 @@ class Store:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL UNIQUE,
                     total_seconds INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    finished_at TEXT
                 )
                 """
             )
@@ -122,6 +126,13 @@ class Store:
                 )
                 """
             )
+
+            columns = {
+                str(row["name"])
+                for row in self.conn.execute("PRAGMA table_info(projects)").fetchall()
+            }
+            if "finished_at" not in columns:
+                self.conn.execute("ALTER TABLE projects ADD COLUMN finished_at TEXT")
 
         if not self.list_projects():
             self.add_project("My Project")
@@ -148,12 +159,13 @@ class Store:
                 p.id,
                 p.name,
                 p.total_seconds,
+                p.finished_at,
                 COUNT(s.id) AS session_count,
                 MAX(s.ended_at) AS last_ended_at
             FROM projects p
             LEFT JOIN sessions s ON s.project_id = p.id
             GROUP BY p.id
-            ORDER BY p.total_seconds DESC, p.name COLLATE NOCASE
+            ORDER BY p.finished_at IS NOT NULL, p.total_seconds DESC, p.name COLLATE NOCASE
             """
         ).fetchall()
         return [
@@ -163,6 +175,7 @@ class Store:
                 total_seconds=int(r["total_seconds"]),
                 session_count=int(r["session_count"]),
                 last_ended_at=r["last_ended_at"],
+                finished_at=r["finished_at"],
             )
             for r in rows
         ]
@@ -170,6 +183,23 @@ class Store:
     def get_project(self, project_id: int) -> Optional[Project]:
         rows = [p for p in self.list_projects() if p.id == project_id]
         return rows[0] if rows else None
+
+    def rename_project(self, project_id: int, name: str) -> None:
+        name = name.strip()
+        if not name:
+            raise ValueError("Project name cannot be empty.")
+        with self.conn:
+            self.conn.execute("UPDATE projects SET name = ? WHERE id = ?", (name, project_id))
+
+    def set_project_finished(self, project_id: int, finished: bool) -> None:
+        finished_at = datetime.now().isoformat(timespec="seconds") if finished else None
+        with self.conn:
+            self.conn.execute("UPDATE projects SET finished_at = ? WHERE id = ?", (finished_at, project_id))
+
+    def delete_project(self, project_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM sessions WHERE project_id = ?", (project_id,))
+            self.conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
 
     def add_session(
         self,
@@ -261,7 +291,8 @@ class BlockyQuestScene(Gtk.DrawingArea):
         super().__init__()
         self.zoom = 1.0
         self.project_name = "Choose a project"
-        self.terrain = terrain_profile_for_label(self.project_name)
+        self.terrain_key = terrain_profile_key(self.project_name, 0, 1)
+        self.terrain = terrain_profile_for_label(self.project_name, 0, 1)
         self.total_seconds = 0
         self.level = 1
         self.level_fraction = 0.0
@@ -280,11 +311,15 @@ class BlockyQuestScene(Gtk.DrawingArea):
         level_fraction: float,
         running: bool,
     ) -> None:
-        if project_name != self.project_name:
-            self.terrain = terrain_profile_for_label(project_name)
+        total_seconds = max(0, int(total_seconds))
+        level = max(1, int(level))
+        terrain_key = terrain_profile_key(project_name, total_seconds, level)
+        if terrain_key != self.terrain_key:
+            self.terrain_key = terrain_key
+            self.terrain = terrain_profile_for_label(project_name, total_seconds, level)
         self.project_name = project_name
-        self.total_seconds = max(0, int(total_seconds))
-        self.level = max(1, int(level))
+        self.total_seconds = total_seconds
+        self.level = level
         self.level_fraction = min(1.0, max(0.0, float(level_fraction)))
         self.running = running
         self.queue_draw()
@@ -632,7 +667,7 @@ class BlockyQuestScene(Gtk.DrawingArea):
 class QuestHoursWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title=APP_NAME)
-        self.set_default_size(980, 650)
+        self.set_default_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
 
         self.store = Store()
         self.current_project_id: Optional[int] = None
@@ -665,6 +700,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         outer.append(header)
 
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        paned.set_position(DEFAULT_WINDOW_WIDTH // 3)
         outer.append(paned)
 
         # Left side: project launcher/list
@@ -694,6 +730,22 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         project_scroll.set_vexpand(True)
         project_scroll.set_child(self.project_list)
         left.append(project_scroll)
+
+        project_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.rename_button = Gtk.Button(label="Rename")
+        self.rename_button.set_tooltip_text("Rename selected project using the text field above")
+        self.rename_button.connect("clicked", self.on_rename_project)
+        self.finish_button = Gtk.Button(label="Finish")
+        self.finish_button.set_tooltip_text("Mark selected project finished")
+        self.finish_button.connect("clicked", self.on_toggle_project_finished)
+        self.delete_button = Gtk.Button(label="Delete")
+        self.delete_button.add_css_class("destructive-action")
+        self.delete_button.set_tooltip_text("Delete selected project and its sessions")
+        self.delete_button.connect("clicked", self.on_delete_project)
+        project_actions.append(self.rename_button)
+        project_actions.append(self.finish_button)
+        project_actions.append(self.delete_button)
+        left.append(project_actions)
 
         self.db_label = Gtk.Label(label=f"Data: {self.store.db_path}")
         self.db_label.add_css_class("dim-label")
@@ -886,6 +938,11 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         return box
 
     # ---------- Events ----------
+    def selected_project(self) -> Optional[Project]:
+        if self.current_project_id is None:
+            return None
+        return self.store.get_project(self.current_project_id)
+
     def on_add_project(self, *_args) -> None:
         name = self.project_entry.get_text().strip()
         if not name:
@@ -899,12 +956,60 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.refresh_all()
         self.select_project(project_id)
 
+    def on_rename_project(self, *_args) -> None:
+        project = self.selected_project()
+        if project is None or self.running or self.paused:
+            return
+        name = self.project_entry.get_text().strip()
+        if not name:
+            self.motivation_label.set_text("Type the new project name first.")
+            return
+        if name == project.name:
+            return
+        try:
+            self.store.rename_project(project.id, name)
+        except sqlite3.IntegrityError:
+            self.motivation_label.set_text("Another project already has that name.")
+            return
+        except Exception as exc:
+            self.motivation_label.set_text(f"Could not rename project: {exc}")
+            return
+        self.motivation_label.set_text(f"Renamed {project.name} to {name}.")
+        self.refresh_all()
+        self.select_project(project.id)
+
+    def on_toggle_project_finished(self, *_args) -> None:
+        project = self.selected_project()
+        if project is None or self.running or self.paused:
+            return
+        finished = project.finished_at is None
+        self.store.set_project_finished(project.id, finished)
+        self.motivation_label.set_text(
+            f"{project.name} marked finished." if finished else f"{project.name} reopened."
+        )
+        self.refresh_all()
+        self.select_project(project.id)
+
+    def on_delete_project(self, *_args) -> None:
+        project = self.selected_project()
+        if project is None or self.running or self.paused:
+            return
+        deleted_name = project.name
+        self.store.delete_project(project.id)
+        self.current_project_id = None
+        self.project_entry.set_text("")
+        self.motivation_label.set_text(f"Deleted {deleted_name} and its session history.")
+        self.refresh_all(select_first=True)
+
     def on_project_selected(self, _listbox: Gtk.ListBox, row: Optional[Gtk.ListBoxRow]) -> None:
         if row is None or self.running or self.paused:
             return
         project_id = getattr(row, "project_id", None)
         if isinstance(project_id, int):
             self.current_project_id = project_id
+            project = self.store.get_project(project_id)
+            if project is not None:
+                self.project_entry.set_text(project.name)
             self.update_project_details()
 
     def on_start(self, _button: Gtk.Button) -> None:
@@ -912,6 +1017,10 @@ class QuestHoursWindow(Adw.ApplicationWindow):
             return
         if self.current_project_id is None:
             self.motivation_label.set_text("Create or select a project first.")
+            return
+        project = self.store.get_project(self.current_project_id)
+        if project is not None and project.finished_at is not None:
+            self.motivation_label.set_text("This project is finished. Reopen it before starting a quest.")
             return
 
         self.running = True
@@ -1060,13 +1169,16 @@ class QuestHoursWindow(Adw.ApplicationWindow):
     # ---------- Refresh ----------
     def refresh_all(self, select_first: bool = False) -> None:
         self.refresh_projects()
-        if select_first and self.current_project_id is None:
-            projects = self.store.list_projects()
-            if projects:
-                self.current_project_id = projects[0].id
+        projects = self.store.list_projects()
+        project_ids = {project.id for project in projects}
+        if self.current_project_id not in project_ids:
+            self.current_project_id = None
+        if select_first and self.current_project_id is None and projects:
+            self.current_project_id = projects[0].id
         if self.current_project_id is not None:
             self.select_project(self.current_project_id)
         self.update_project_details()
+        self.update_project_action_state()
         self.refresh_sessions()
 
     def refresh_projects(self) -> None:
@@ -1082,12 +1194,21 @@ class QuestHoursWindow(Adw.ApplicationWindow):
             box.set_margin_bottom(10)
             box.set_margin_start(12)
             box.set_margin_end(12)
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            text_box.set_hexpand(True)
             name = Gtk.Label(label=project.name)
-            name.set_hexpand(True)
             name.set_xalign(0)
+            if project.finished_at is not None:
+                name.add_css_class("dim-label")
+            meta_text = "Finished" if project.finished_at is not None else f"{project.session_count} session{'s' if project.session_count != 1 else ''}"
+            meta = Gtk.Label(label=meta_text)
+            meta.set_xalign(0)
+            meta.add_css_class("dim-label")
             total = Gtk.Label(label=format_duration_short(project.total_seconds))
             total.add_css_class("dim-label")
-            box.append(name)
+            text_box.append(name)
+            text_box.append(meta)
+            box.append(text_box)
             box.append(total)
             row.set_child(box)
             self.project_list.append(row)
@@ -1101,12 +1222,14 @@ class QuestHoursWindow(Adw.ApplicationWindow):
 
     def update_project_details(self) -> None:
         if self.current_project_id is None:
+            self.clear_project_details()
             return
         project = self.store.get_project(self.current_project_id)
         if project is None:
+            self.clear_project_details()
             return
 
-        self.project_title.set_text(project.name)
+        self.project_title.set_text(f"{project.name} (Finished)" if project.finished_at else project.name)
         total_seconds = project.total_seconds
         if self.running or self.paused:
             total_seconds += self.current_session_elapsed()
@@ -1124,6 +1247,27 @@ class QuestHoursWindow(Adw.ApplicationWindow):
 
         streak = self.store.current_streak_days()
         self.streak_card.value_label.set_text(f"{streak} day{'s' if streak != 1 else ''}")  # type: ignore[attr-defined]
+        self.update_project_action_state()
+
+    def clear_project_details(self) -> None:
+        self.project_title.set_text("Choose a project")
+        self.total_card.value_label.set_text("0m")  # type: ignore[attr-defined]
+        self.level_card.value_label.set_text("1")  # type: ignore[attr-defined]
+        self.streak_card.value_label.set_text("0 days")  # type: ignore[attr-defined]
+        self.level_progress.set_fraction(0.0)
+        self.level_progress_label.set_text("0 XP to next level")
+        self.quest_scene.set_state("Choose a project", 0, 1, 0.0, False)
+        self.update_project_action_state()
+
+    def update_project_action_state(self) -> None:
+        project = self.selected_project()
+        can_edit = project is not None and not self.running and not self.paused
+        self.rename_button.set_sensitive(can_edit)
+        self.finish_button.set_sensitive(can_edit)
+        self.delete_button.set_sensitive(can_edit)
+        self.finish_button.set_label("Reopen" if project is not None and project.finished_at is not None else "Finish")
+        can_start = project is not None and project.finished_at is None and not self.running and not self.paused
+        self.start_button.set_sensitive(can_start)
 
     def refresh_sessions(self) -> None:
         while child := self.sessions_list.get_first_child():
@@ -1206,12 +1350,27 @@ def darken(rgb: RGB, amount: float) -> RGB:
     )
 
 
-def terrain_profile_for_label(label: str) -> TerrainProfile:
+def terrain_progress_tiers(total_seconds: int, level: int) -> tuple[int, int]:
+    hours = max(0, int(total_seconds)) // 3600
+    level = max(1, int(level))
+    hour_tier = min(4, hours // 5)
+    level_tier = min(4, (level - 1) // 3)
+    return hour_tier, level_tier
+
+
+def terrain_profile_key(label: str, total_seconds: int, level: int) -> tuple[str, int, int]:
+    hour_tier, level_tier = terrain_progress_tiers(total_seconds, level)
+    return label.strip().casefold(), hour_tier, level_tier
+
+
+def terrain_profile_for_label(label: str, total_seconds: int = 0, level: int = 1) -> TerrainProfile:
     normalized = label.strip().casefold() or "choose a project"
     seed = int.from_bytes(hashlib.blake2b(normalized.encode("utf-8"), digest_size=8).digest(), "big")
     difficulty_names = ["Gentle", "Steady", "Rugged", "Severe", "Legendary"]
     difficulty_seed = seed ^ (seed >> 11) ^ (len(normalized) * 131)
-    difficulty_score = difficulty_seed % 10 + 1
+    hour_tier, level_tier = terrain_progress_tiers(total_seconds, level)
+    base_score = difficulty_seed % 5 + 1
+    difficulty_score = min(10, base_score + hour_tier + level_tier)
     difficulty_rank = (difficulty_score + 1) // 2
     difficulty_name = f"{difficulty_names[difficulty_rank - 1]} trail {difficulty_score}/10"
     difficulty_push = difficulty_rank - 1
