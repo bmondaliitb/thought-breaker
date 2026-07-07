@@ -793,6 +793,16 @@ class QuestGraphWindow(Adw.ApplicationWindow):
         self.loading_inspector = False
         self.markdown_monitor: Optional[Gio.FileMonitor] = None
         self.markdown_reload_source: Optional[int] = None
+        self.markdown_page: Optional[Gtk.Widget] = None
+        self.markdown_text: Optional[Gtk.TextView] = None
+        self.markdown_buffer: Optional[Gtk.TextBuffer] = None
+        self.markdown_path_label: Optional[Gtk.Label] = None
+        self.markdown_tab_label: Optional[Gtk.Label] = None
+        self.markdown_save_button: Optional[Gtk.Button] = None
+        self.markdown_close_button: Optional[Gtk.Button] = None
+        self.markdown_graph_id: Optional[int] = None
+        self.markdown_dirty = False
+        self.loading_markdown_buffer = False
         self.branch_counter = 0
         self.build_ui()
         self.refresh_graphs()
@@ -881,13 +891,23 @@ class QuestGraphWindow(Adw.ApplicationWindow):
         ):
             toolbar.append(widget)
 
+        self.main_notebook = Gtk.Notebook()
+        self.main_notebook.set_hexpand(True)
+        self.main_notebook.set_vexpand(True)
+        workspace.append(self.main_notebook)
+
+        graph_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        graph_page.set_hexpand(True)
+        graph_page.set_vexpand(True)
+
         self.canvas = GraphCanvas()
         self.canvas.on_node_clicked = self.on_canvas_node_clicked
         self.canvas.on_blank_clicked = self.on_canvas_blank_clicked
         self.canvas.on_node_moved = self.on_canvas_node_moved
         self.canvas.on_node_edit_requested = self.open_node_dialog
         self.canvas.add_css_class("view")
-        workspace.append(self.canvas)
+        graph_page.append(self.canvas)
+        self.main_notebook.append_page(graph_page, Gtk.Label(label="Graph"))
 
         right_tools = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         right_tools.set_valign(Gtk.Align.START)
@@ -900,7 +920,7 @@ class QuestGraphWindow(Adw.ApplicationWindow):
         right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         right_tools.append(self.icon_button("document-new-symbolic", "New project", self.on_new_graph))
         right_tools.append(self.icon_button("document-edit-symbolic", "Rename project", self.on_rename_graph))
-        right_tools.append(self.icon_button("text-x-generic-symbolic", "Show Markdown file", self.on_show_markdown_path))
+        right_tools.append(self.icon_button("text-x-generic-symbolic", "Edit Markdown file", self.on_show_markdown_path))
         right_tools.append(self.icon_button("document-revert-symbolic", "Reload Markdown", self.on_reload_markdown))
         right_tools.append(self.icon_button("accessories-text-editor-symbolic", "Edit selected step", lambda _button: self.open_selected_node_dialog()))
         right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
@@ -974,6 +994,7 @@ class QuestGraphWindow(Adw.ApplicationWindow):
         if fit:
             GLib.idle_add(lambda: (self.canvas.fit_to_nodes(), False)[1])
         self.update_next_step()
+        self.sync_markdown_editor_with_graph(graph_id)
 
     def node_by_id(self, node_id: Optional[int]) -> Optional[Node]:
         if node_id is None:
@@ -1076,23 +1097,170 @@ class QuestGraphWindow(Adw.ApplicationWindow):
         dialog.present()
 
     def on_show_markdown_path(self, _button: Gtk.Button) -> None:
-        path = self.store.path_for_graph(self.current_graph_id)
-        dialog = Gtk.Dialog(title="Markdown file", transient_for=self, modal=True)
-        dialog.add_button("Close", Gtk.ResponseType.CLOSE)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_margin_top(12)
-        box.set_margin_bottom(12)
-        box.set_margin_start(12)
-        box.set_margin_end(12)
-        path_entry = Gtk.Entry()
-        path_entry.set_text(str(path))
-        path_entry.set_editable(False)
-        box.append(Gtk.Label(label="Edit this Markdown file directly. The graph reloads when the file changes."))
-        box.append(path_entry)
-        box.append(Gtk.Label(label="Nested child list items feed into their parent step."))
-        dialog.get_content_area().append(box)
-        dialog.connect("response", lambda current_dialog, _response: current_dialog.destroy())
-        dialog.present()
+        self.open_markdown_editor_tab()
+
+    def open_markdown_editor_tab(self) -> None:
+        if self.markdown_page is None:
+            self.markdown_page = self.build_markdown_editor()
+            self.markdown_tab_label = Gtk.Label(label="Markdown")
+            self.main_notebook.append_page(self.markdown_page, self.markdown_tab_label)
+        self.markdown_graph_id = self.current_graph_id
+        self.load_markdown_editor_from_disk(force=True)
+        page_num = self.main_notebook.page_num(self.markdown_page)
+        if page_num >= 0:
+            self.main_notebook.set_current_page(page_num)
+
+    def build_markdown_editor(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        page.set_hexpand(True)
+        page.set_vexpand(True)
+
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        controls.set_margin_top(6)
+        controls.set_margin_start(6)
+        controls.set_margin_end(6)
+
+        self.markdown_save_button = Gtk.Button(label="Save Markdown")
+        self.markdown_save_button.connect("clicked", self.on_save_markdown)
+        reload_button = Gtk.Button(label="Reload File")
+        reload_button.connect("clicked", self.on_reload_markdown_editor)
+        graph_button = Gtk.Button(label="Graph")
+        graph_button.connect("clicked", self.on_show_graph_tab)
+        self.markdown_close_button = Gtk.Button(label="Close")
+        self.markdown_close_button.connect("clicked", self.on_close_markdown_editor)
+        self.markdown_path_label = Gtk.Label(label="")
+        self.markdown_path_label.set_xalign(0)
+        self.markdown_path_label.set_hexpand(True)
+
+        controls.append(self.markdown_save_button)
+        controls.append(reload_button)
+        controls.append(graph_button)
+        controls.append(self.markdown_close_button)
+        controls.append(self.markdown_path_label)
+        page.append(controls)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_hexpand(True)
+        scroller.set_vexpand(True)
+        self.markdown_text = Gtk.TextView()
+        self.markdown_text.set_monospace(True)
+        self.markdown_text.set_wrap_mode(Gtk.WrapMode.NONE)
+        self.markdown_text.set_left_margin(12)
+        self.markdown_text.set_right_margin(12)
+        self.markdown_text.set_top_margin(12)
+        self.markdown_text.set_bottom_margin(12)
+        self.markdown_buffer = self.markdown_text.get_buffer()
+        self.markdown_buffer.connect("changed", self.on_markdown_buffer_changed)
+        scroller.set_child(self.markdown_text)
+        page.append(scroller)
+
+        self.set_markdown_dirty(False)
+        return page
+
+    def sync_markdown_editor_with_graph(self, graph_id: int) -> None:
+        if self.markdown_page is None or self.markdown_buffer is None:
+            return
+        if self.markdown_graph_id != graph_id:
+            return
+        if not self.markdown_dirty:
+            self.load_markdown_editor_from_disk(force=True)
+
+    def load_markdown_editor_from_disk(self, force: bool = False) -> None:
+        if self.markdown_buffer is None:
+            return
+        if self.markdown_dirty and not force:
+            return
+        graph_id = self.markdown_graph_id if self.markdown_graph_id is not None else self.current_graph_id
+        path = self.store.path_for_graph(graph_id)
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        self.loading_markdown_buffer = True
+        self.markdown_buffer.set_text(text)
+        self.loading_markdown_buffer = False
+        if self.markdown_path_label is not None:
+            self.markdown_path_label.set_text(str(path))
+        self.set_markdown_dirty(False)
+
+    def set_markdown_dirty(self, dirty: bool) -> None:
+        self.markdown_dirty = dirty
+        if self.markdown_save_button is not None:
+            self.markdown_save_button.set_sensitive(dirty)
+        if self.markdown_tab_label is not None:
+            self.markdown_tab_label.set_text("Markdown *" if dirty else "Markdown")
+
+    def on_markdown_buffer_changed(self, _buffer: Gtk.TextBuffer) -> None:
+        if self.loading_markdown_buffer:
+            return
+        self.set_markdown_dirty(True)
+
+    def on_save_markdown(self, _button: Gtk.Button) -> None:
+        self.save_markdown_editor()
+
+    def save_markdown_editor(self) -> bool:
+        if self.markdown_buffer is None:
+            return False
+        graph_id = self.markdown_graph_id if self.markdown_graph_id is not None else self.current_graph_id
+        path = self.store.path_for_graph(graph_id)
+        start, end = self.markdown_buffer.get_bounds()
+        path.write_text(self.markdown_buffer.get_text(start, end, True), encoding="utf-8")
+        self.current_graph_id = graph_id
+        self.set_markdown_dirty(False)
+        self.refresh_graphs()
+        self.load_graph(graph_id, fit=True)
+        self.load_markdown_editor_from_disk(force=True)
+        return True
+
+    def on_reload_markdown_editor(self, _button: Gtk.Button) -> None:
+        self.load_markdown_editor_from_disk(force=True)
+
+    def on_show_graph_tab(self, _button: Gtk.Button) -> None:
+        self.main_notebook.set_current_page(0)
+
+    def on_close_markdown_editor(self, _button: Gtk.Button) -> None:
+        if self.markdown_dirty:
+            dialog = Gtk.Dialog(title="Unsaved Markdown", transient_for=self, modal=True)
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            dialog.add_button("Discard", Gtk.ResponseType.REJECT)
+            dialog.add_button("Save", Gtk.ResponseType.OK)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+            box.set_margin_start(12)
+            box.set_margin_end(12)
+            box.append(Gtk.Label(label="Save Markdown changes before closing?"))
+            dialog.get_content_area().append(box)
+
+            def on_response(_dialog: Gtk.Dialog, response: int) -> None:
+                if response == Gtk.ResponseType.OK:
+                    if self.save_markdown_editor():
+                        self.close_markdown_editor()
+                elif response == Gtk.ResponseType.REJECT:
+                    self.close_markdown_editor()
+                _dialog.destroy()
+
+            dialog.connect("response", on_response)
+            dialog.present()
+            return
+        self.close_markdown_editor()
+
+    def close_markdown_editor(self) -> None:
+        if self.markdown_page is None:
+            self.main_notebook.set_current_page(0)
+            return
+        page_num = self.main_notebook.page_num(self.markdown_page)
+        self.main_notebook.set_current_page(0)
+        if page_num >= 0:
+            self.main_notebook.remove_page(page_num)
+        self.markdown_page = None
+        self.markdown_text = None
+        self.markdown_buffer = None
+        self.markdown_path_label = None
+        self.markdown_tab_label = None
+        self.markdown_save_button = None
+        self.markdown_close_button = None
+        self.markdown_graph_id = None
+        self.markdown_dirty = False
+        self.loading_markdown_buffer = False
 
     def on_reload_markdown(self, _button: Gtk.Button) -> None:
         self.refresh_graphs()
@@ -1144,6 +1312,7 @@ class QuestGraphWindow(Adw.ApplicationWindow):
             self.selected_node_id = None
         self.refresh_graphs()
         self.load_graph(current_id)
+        self.sync_markdown_editor_with_graph(current_id)
         return False
 
     def on_sidebar_toggled(self, button: Gtk.ToggleButton) -> None:
