@@ -32,7 +32,8 @@ sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
 - Earn XP from minutes worked.
 - Level up as total time increases.
 - Track daily streaks.
-- See a zoomable blocky forest hill scene.
+- See a larger zoomable blocky forest hill scene.
+- Add and edit route decorations: trees, milestones, and houses.
 - The climber moves toward the next level gate as you work.
 
 ## Data location

@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import gi
 
@@ -71,6 +71,15 @@ class DayTotal:
 class SessionMilestone:
     name: str
     total_seconds: int
+
+
+@dataclass(frozen=True)
+class MapObject:
+    id: int
+    project_id: int
+    kind: str
+    label: str
+    route_fraction: float
 
 
 @dataclass(frozen=True)
@@ -154,6 +163,18 @@ class Store:
                 CREATE TABLE IF NOT EXISTS app_state (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
+                )
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS map_objects (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id INTEGER NOT NULL REFERENCES projects(id),
+                    kind TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    route_fraction REAL NOT NULL,
+                    created_at TEXT NOT NULL
                 )
                 """
             )
@@ -242,7 +263,77 @@ class Store:
     def delete_project(self, project_id: int) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM sessions WHERE project_id = ?", (project_id,))
+            self.conn.execute("DELETE FROM map_objects WHERE project_id = ?", (project_id,))
             self.conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+
+    def map_objects(self, project_id: int) -> list[MapObject]:
+        rows = self.conn.execute(
+            """
+            SELECT id, project_id, kind, label, route_fraction
+            FROM map_objects
+            WHERE project_id = ?
+            ORDER BY route_fraction, id
+            """,
+            (project_id,),
+        ).fetchall()
+        return [
+            MapObject(
+                id=int(row["id"]),
+                project_id=int(row["project_id"]),
+                kind=str(row["kind"]),
+                label=str(row["label"] or ""),
+                route_fraction=min(0.98, max(0.02, float(row["route_fraction"]))),
+            )
+            for row in rows
+        ]
+
+    def get_map_object(self, object_id: int) -> Optional[MapObject]:
+        row = self.conn.execute(
+            """
+            SELECT id, project_id, kind, label, route_fraction
+            FROM map_objects
+            WHERE id = ?
+            """,
+            (object_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return MapObject(
+            id=int(row["id"]),
+            project_id=int(row["project_id"]),
+            kind=str(row["kind"]),
+            label=str(row["label"] or ""),
+            route_fraction=min(0.98, max(0.02, float(row["route_fraction"]))),
+        )
+
+    def add_map_object(self, project_id: int, kind: str, label: str, route_fraction: float) -> int:
+        kind = kind if kind in {"tree", "milestone", "house"} else "milestone"
+        now = datetime.now().isoformat(timespec="seconds")
+        with self.conn:
+            cur = self.conn.execute(
+                """
+                INSERT INTO map_objects(project_id, kind, label, route_fraction, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (project_id, kind, label.strip(), min(0.98, max(0.02, float(route_fraction))), now),
+            )
+            return int(cur.lastrowid)
+
+    def update_map_object(self, object_id: int, kind: str, label: str, route_fraction: float) -> None:
+        kind = kind if kind in {"tree", "milestone", "house"} else "milestone"
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE map_objects
+                SET kind = ?, label = ?, route_fraction = ?
+                WHERE id = ?
+                """,
+                (kind, label.strip(), min(0.98, max(0.02, float(route_fraction))), object_id),
+            )
+
+    def delete_map_object(self, object_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM map_objects WHERE id = ?", (object_id,))
 
     def add_session(
         self,
@@ -441,7 +532,7 @@ class BlockyQuestScene(Gtk.DrawingArea):
     """
 
     BASE_WIDTH = 2600
-    BASE_HEIGHT = 360
+    BASE_HEIGHT = 520
     BLOCK = 16
     ROUTE_START_X = 72
     ROUTE_END_MARGIN = 148
@@ -472,10 +563,17 @@ class BlockyQuestScene(Gtk.DrawingArea):
         self.running = False
         self.session_milestones: list[SessionMilestone] = []
         self.active_session_milestone: Optional[SessionMilestone] = None
+        self.map_objects: list[MapObject] = []
+        self.selected_map_object_id: Optional[int] = None
+        self.map_clicked: Optional[Callable[[float, float], None]] = None
         self.set_hexpand(True)
-        self.set_vexpand(False)
-        self.set_size_request(-1, 280)
+        self.set_vexpand(True)
+        self.set_size_request(-1, 420)
         self.set_draw_func(self.draw)
+        click = Gtk.GestureClick()
+        click.set_button(1)
+        click.connect("pressed", self.on_click)
+        self.add_controller(click)
         self.update_canvas_size()
 
     def set_state(
@@ -487,6 +585,8 @@ class BlockyQuestScene(Gtk.DrawingArea):
         running: bool,
         session_milestones: Optional[list[SessionMilestone]] = None,
         active_session_milestone: Optional[SessionMilestone] = None,
+        map_objects: Optional[list[MapObject]] = None,
+        selected_map_object_id: Optional[int] = None,
     ) -> None:
         total_seconds = max(0, int(total_seconds))
         level = max(1, int(level))
@@ -513,6 +613,8 @@ class BlockyQuestScene(Gtk.DrawingArea):
         self.running = running
         self.session_milestones = list(session_milestones or [])
         self.active_session_milestone = active_session_milestone
+        self.map_objects = list(map_objects or [])
+        self.selected_map_object_id = selected_map_object_id
         self.queue_draw()
 
     def set_zoom(self, zoom: float) -> None:
@@ -532,11 +634,17 @@ class BlockyQuestScene(Gtk.DrawingArea):
             self.running,
             self.session_milestones,
             self.active_session_milestone,
+            self.map_objects,
+            self.selected_map_object_id,
         )
 
     def update_canvas_size(self) -> None:
         self.set_content_width(int(self.BASE_WIDTH * self.zoom))
         self.set_content_height(int(self.BASE_HEIGHT * self.zoom))
+
+    def on_click(self, _gesture: Gtk.GestureClick, _n_press: int, x: float, y: float) -> None:
+        if self.map_clicked is not None:
+            self.map_clicked(x / self.zoom, y / self.zoom)
 
     def draw(self, _area: Gtk.DrawingArea, cr, _width: int, _height: int) -> None:
         cr.save()
@@ -546,6 +654,7 @@ class BlockyQuestScene(Gtk.DrawingArea):
         self.draw_forest(cr)
         self.draw_path(cr)
         self.draw_landmarks(cr)
+        self.draw_map_objects(cr)
         self.draw_milestones(cr)
         self.draw_goal_gate(cr)
         self.draw_climber(cr)
@@ -580,6 +689,32 @@ class BlockyQuestScene(Gtk.DrawingArea):
 
     def route_length(self) -> float:
         return self.route_end_x() - self.ROUTE_START_X
+
+    def fraction_for_scene_x(self, x: float) -> float:
+        return min(0.98, max(0.02, (x - self.ROUTE_START_X) / self.route_length()))
+
+    def x_for_fraction(self, fraction: float) -> float:
+        return self.ROUTE_START_X + self.route_length() * min(0.98, max(0.02, fraction))
+
+    def map_object_anchor(self, obj: MapObject) -> tuple[float, float]:
+        x = self.x_for_fraction(obj.route_fraction)
+        return x, self.hill_y(x)
+
+    def map_object_bounds(self, obj: MapObject) -> tuple[float, float, float, float]:
+        x, y = self.map_object_anchor(obj)
+        if obj.kind == "tree":
+            return x - 42, y - 112, 84, 116
+        if obj.kind == "house":
+            return x - 46, y - 72, 92, 76
+        label_width = min(170, max(66, len(obj.label or "Milestone") * 7 + 24))
+        return x - label_width / 2 - 8, y - 104, label_width + 16, 108
+
+    def hit_test_map_object(self, scene_x: float, scene_y: float) -> Optional[int]:
+        for obj in reversed(self.map_objects):
+            x, y, width, height = self.map_object_bounds(obj)
+            if x <= scene_x <= x + width and y <= scene_y <= y + height:
+                return obj.id
+        return None
 
     def hill_y(self, x: float) -> int:
         terrain = self.terrain
@@ -802,6 +937,52 @@ class BlockyQuestScene(Gtk.DrawingArea):
                 self.rect(cr, x, y - block * 3, block, block * 3, terrain.obstacle_b)
                 self.rect(cr, x + block, y - block, block, block, lighten(terrain.obstacle_b, 0.10))
 
+    def draw_house(self, cr, x: float) -> None:
+        terrain = self.terrain
+        block = self.BLOCK
+        y = self.hill_y(x)
+        wall = lighten(terrain.earth_a, 0.10)
+        roof = terrain.obstacle_b
+        shadow = darken(terrain.earth_b, 0.08)
+        self.rect(cr, x - block * 2, y - block * 3, block * 4, block * 3, wall)
+        self.rect(cr, x - block * 2.5, y - block * 4, block * 5, block, roof)
+        self.rect(cr, x - block * 1.5, y - block * 5, block * 3, block, roof)
+        self.rect(cr, x - block / 2, y - block * 2, block, block * 2, terrain.trunk)
+        self.rect(cr, x + block, y - block * 2.4, block, block, terrain.sky_mid)
+        self.rect(cr, x - block * 1.6, y - 3, block * 3.2, 5, shadow)
+
+    def draw_map_object_label(self, cr, obj: MapObject, x: float, y: float) -> None:
+        if not obj.label:
+            return
+        terrain = self.terrain
+        label = obj.label if len(obj.label) <= 18 else obj.label[:15] + "..."
+        sign_width = min(170, max(58, len(label) * 7 + 24))
+        sign_y = max(10, y - 112)
+        self.rect(cr, x - sign_width / 2, sign_y, sign_width, 24, lighten(terrain.path_glow, 0.05))
+        self.outline_rect(cr, x - sign_width / 2, sign_y, sign_width, 24, darken(terrain.trunk, 0.10))
+        self.text(cr, label, x - sign_width / 2 + 10, sign_y + 17, 10, (0.12, 0.09, 0.04))
+
+    def draw_map_objects(self, cr) -> None:
+        terrain = self.terrain
+        for obj in self.map_objects:
+            x, y = self.map_object_anchor(obj)
+            if obj.kind == "tree":
+                self.draw_tree(cr, round(x), 1)
+            elif obj.kind == "house":
+                self.draw_house(cr, x)
+            else:
+                label = obj.label if obj.label else "Milestone"
+                sign_width = min(170, max(66, len(label) * 7 + 24))
+                self.rect(cr, x - 5, y - 58, 10, 58, terrain.trunk)
+                self.rect(cr, x - sign_width / 2, y - 82, sign_width, 26, terrain.path_glow)
+                self.outline_rect(cr, x - sign_width / 2, y - 82, sign_width, 26, darken(terrain.trunk, 0.10))
+                self.text(cr, label[:18], x - sign_width / 2 + 10, y - 64, 10, (0.12, 0.09, 0.04))
+            if obj.kind in {"tree", "house"}:
+                self.draw_map_object_label(cr, obj, x, y)
+            if obj.id == self.selected_map_object_id:
+                bx, by, bw, bh = self.map_object_bounds(obj)
+                self.outline_rect(cr, bx, by, bw, bh, (0.08, 0.32, 0.78))
+
     def draw_milestones(self, cr) -> None:
         terrain = self.terrain
         for i, fraction in enumerate((0.25, 0.50, 0.75), start=1):
@@ -929,6 +1110,10 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.difficulty_hours_per_tier = max(1, int(self.store.get_setting("difficulty_hours_per_tier", "5")))
         self.difficulty_levels_per_tier = max(1, int(self.store.get_setting("difficulty_levels_per_tier", "3")))
         self.default_zoom_percent = max(18, int(self.store.get_setting("default_zoom_percent", "100")))
+        self.auto_fit_map = self.store.get_setting("auto_fit_map", "0") == "1"
+        self.last_auto_fit_width = 0
+        self.selected_map_object_id: Optional[int] = None
+        self.loading_map_object_editor = False
         self.project_rows: dict[int, Gtk.ListBoxRow] = {}
 
         self.build_ui()
@@ -952,7 +1137,8 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         outer.append(header)
 
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        paned.set_position(DEFAULT_WINDOW_WIDTH // 3)
+        paned.set_vexpand(True)
+        paned.set_position(280)
         outer.append(paned)
 
         # Left side: project launcher/list
@@ -1016,8 +1202,9 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.db_label.set_xalign(0)
         left.append(self.db_label)
 
-        # Right side: active quest and history
+        # Right side: active quest and editable map
         right_scroll = Gtk.ScrolledWindow()
+        right_scroll.set_vexpand(True)
         paned.set_end_child(right_scroll)
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         right.set_margin_top(20)
@@ -1040,6 +1227,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         world_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         world_card.add_css_class("card")
         world_card.set_hexpand(True)
+        world_card.set_vexpand(True)
         right.append(world_card)
 
         world_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -1065,33 +1253,77 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         zoom_in = Gtk.Button(label="+")
         zoom_in.set_tooltip_text("Zoom in")
         zoom_in.connect("clicked", self.on_zoom_in)
+        self.map_auto_fit_check = Gtk.CheckButton(label="Auto")
+        self.map_auto_fit_check.set_tooltip_text("Keep the map fitted to the available width")
+        self.map_auto_fit_check.set_active(self.auto_fit_map)
+        self.map_auto_fit_check.connect("toggled", self.on_auto_fit_toggled)
         world_header.append(world_title)
         world_header.append(self.zoom_label)
         world_header.append(zoom_out)
         world_header.append(zoom_reset)
         world_header.append(zoom_fit)
         world_header.append(zoom_in)
+        world_header.append(self.map_auto_fit_check)
         world_card.append(world_header)
 
-        world_hint = Gtk.Label(label="The climber travels across a long generated terrain. Use Fit map to see the whole route.")
-        world_hint.set_margin_start(12)
-        world_hint.set_margin_end(12)
-        world_hint.set_xalign(0)
-        world_hint.add_css_class("dim-label")
-        world_card.append(world_hint)
+        map_tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        map_tools.set_margin_start(12)
+        map_tools.set_margin_end(12)
+        tool_label = Gtk.Label(label="Map tool")
+        self.map_tool_combo = Gtk.ComboBoxText()
+        for key, label in (
+            ("select", "Select/edit"),
+            ("tree", "Plant tree"),
+            ("milestone", "Put milestone"),
+            ("house", "Make house"),
+        ):
+            self.map_tool_combo.append(key, label)
+        self.map_tool_combo.set_active_id("select")
+        map_tools.append(tool_label)
+        map_tools.append(self.map_tool_combo)
+        world_card.append(map_tools)
 
         self.quest_scene = BlockyQuestScene()
         self.quest_scene.set_difficulty_scaling(self.difficulty_hours_per_tier, self.difficulty_levels_per_tier)
         self.quest_scene.set_zoom(self.default_zoom_percent / 100)
+        self.quest_scene.map_clicked = self.on_map_clicked
         self.quest_scene_scroller = Gtk.ScrolledWindow()
-        self.quest_scene_scroller.set_min_content_height(280)
-        self.quest_scene_scroller.set_max_content_height(420)
+        self.quest_scene_scroller.set_min_content_height(460)
         self.quest_scene_scroller.set_margin_start(12)
         self.quest_scene_scroller.set_margin_end(12)
         self.quest_scene_scroller.set_margin_bottom(12)
         self.quest_scene_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.quest_scene_scroller.set_vexpand(True)
         self.quest_scene_scroller.set_child(self.quest_scene)
         world_card.append(self.quest_scene_scroller)
+
+        self.map_object_editor = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.map_object_editor.set_margin_start(12)
+        self.map_object_editor.set_margin_end(12)
+        self.map_object_editor.set_margin_bottom(12)
+        self.map_object_kind = Gtk.ComboBoxText()
+        for key, label in (("tree", "Tree"), ("milestone", "Milestone"), ("house", "House")):
+            self.map_object_kind.append(key, label)
+        self.map_object_kind.connect("changed", self.on_map_object_editor_changed)
+        self.map_object_label = Gtk.Entry()
+        self.map_object_label.set_placeholder_text("Object name")
+        self.map_object_label.set_hexpand(True)
+        self.map_object_label.connect("changed", self.on_map_object_editor_changed)
+        self.map_object_position = Gtk.SpinButton.new_with_range(2, 98, 1)
+        self.map_object_position.set_tooltip_text("Route position percent")
+        self.map_object_position.connect("value-changed", self.on_map_object_editor_changed)
+        self.map_object_rename = Gtk.Button(label="Rename")
+        self.map_object_rename.set_tooltip_text("Rename selected map object")
+        self.map_object_rename.connect("clicked", self.on_rename_map_object)
+        self.map_object_delete = Gtk.Button(label="Delete")
+        self.map_object_delete.add_css_class("destructive-action")
+        self.map_object_delete.connect("clicked", self.on_delete_map_object)
+        self.map_object_editor.append(self.map_object_kind)
+        self.map_object_editor.append(self.map_object_label)
+        self.map_object_editor.append(self.map_object_position)
+        self.map_object_editor.append(self.map_object_rename)
+        self.map_object_editor.append(self.map_object_delete)
+        world_card.append(self.map_object_editor)
 
         timer_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         timer_card.add_css_class("card")
@@ -1169,26 +1401,10 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.motivation_label.add_css_class("dim-label")
         timer_card.append(self.motivation_label)
 
-        history_title = Gtk.Label(label="Progress history")
-        history_title.add_css_class("title-3")
-        history_title.set_xalign(0)
-        right.append(history_title)
-
-        self.history_list = Gtk.ListBox()
-        self.history_list.add_css_class("boxed-list")
-        self.history_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        right.append(self.history_list)
-
-        recent_title = Gtk.Label(label="Recent sessions")
-        recent_title.add_css_class("title-3")
-        recent_title.set_xalign(0)
-        right.append(recent_title)
-
-        self.sessions_list = Gtk.ListBox()
-        self.sessions_list.add_css_class("boxed-list")
-        self.sessions_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        right.append(self.sessions_list)
         self.update_zoom_label()
+        self.update_map_view_height()
+        self.refresh_map_object_editor()
+        GLib.timeout_add(400, self.on_auto_fit_tick)
 
     def make_dialog(self, title: str) -> Gtk.Dialog:
         dialog = Gtk.Dialog(title=title, transient_for=self, modal=True)
@@ -1316,11 +1532,14 @@ class QuestHoursWindow(Adw.ApplicationWindow):
             return
         project_id = getattr(row, "project_id", None)
         if isinstance(project_id, int):
+            if self.current_project_id != project_id:
+                self.selected_map_object_id = None
             self.current_project_id = project_id
             project = self.store.get_project(project_id)
             if project is not None:
                 self.project_entry.set_text(project.name)
             self.update_project_details()
+            self.refresh_map_object_editor()
 
     def on_session_name_changed(self, _entry: Gtk.Entry) -> None:
         self.update_active_milestone_label()
@@ -1553,24 +1772,164 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.motivation_label.set_text("Restored unfinished quest. Resume or Stop & Save when ready.")
 
     def on_zoom_in(self, _button: Gtk.Button) -> None:
+        self.set_auto_fit_map(False)
         self.quest_scene.set_zoom(self.quest_scene.zoom * 1.25)
         self.update_zoom_label()
+        self.update_map_view_height()
 
     def on_zoom_out(self, _button: Gtk.Button) -> None:
+        self.set_auto_fit_map(False)
         self.quest_scene.set_zoom(self.quest_scene.zoom / 1.25)
         self.update_zoom_label()
+        self.update_map_view_height()
 
     def on_zoom_reset(self, _button: Gtk.Button) -> None:
+        self.set_auto_fit_map(False)
         self.quest_scene.set_zoom(1.0)
         self.update_zoom_label()
+        self.update_map_view_height()
 
     def on_zoom_fit(self, _button: Gtk.Button) -> None:
+        self.fit_map_to_view()
+
+    def set_auto_fit_map(self, enabled: bool) -> None:
+        if self.auto_fit_map == enabled:
+            return
+        self.auto_fit_map = enabled
+        self.store.set_setting("auto_fit_map", "1" if enabled else "0")
+        self.map_auto_fit_check.set_active(enabled)
+
+    def on_auto_fit_toggled(self, check: Gtk.CheckButton) -> None:
+        self.auto_fit_map = check.get_active()
+        self.store.set_setting("auto_fit_map", "1" if self.auto_fit_map else "0")
+        if self.auto_fit_map:
+            self.fit_map_to_view()
+
+    def on_auto_fit_tick(self) -> bool:
+        if self.auto_fit_map:
+            width = self.quest_scene_scroller.get_allocated_width()
+            if width > 0 and abs(width - self.last_auto_fit_width) > 8:
+                self.fit_map_to_view()
+        return True
+
+    def fit_map_to_view(self) -> None:
         available_width = max(320, self.quest_scene_scroller.get_allocated_width() - 28)
         self.quest_scene.set_zoom(available_width / self.quest_scene.BASE_WIDTH)
+        self.last_auto_fit_width = self.quest_scene_scroller.get_allocated_width()
         self.update_zoom_label()
+        self.update_map_view_height()
 
     def update_zoom_label(self) -> None:
         self.zoom_label.set_text(f"{round(self.quest_scene.zoom * 100)}%")
+
+    def update_map_view_height(self) -> None:
+        content_height = int(self.quest_scene.BASE_HEIGHT * self.quest_scene.zoom)
+        self.quest_scene_scroller.set_min_content_height(min(720, max(420, content_height + 28)))
+
+    def on_map_clicked(self, scene_x: float, scene_y: float) -> None:
+        project = self.selected_project()
+        if project is None:
+            self.motivation_label.set_text("Create or select a project first.")
+            return
+
+        hit_object_id = self.quest_scene.hit_test_map_object(scene_x, scene_y)
+        tool = self.map_tool_combo.get_active_id() or "select"
+        if hit_object_id is not None:
+            self.selected_map_object_id = hit_object_id
+            self.map_tool_combo.set_active_id("select")
+            self.update_project_details()
+            self.refresh_map_object_editor()
+            return
+        if tool == "select":
+            self.selected_map_object_id = None
+            self.update_project_details()
+            self.refresh_map_object_editor()
+            return
+
+        fraction = self.quest_scene.fraction_for_scene_x(scene_x)
+        labels = {"tree": "Tree", "milestone": "Milestone", "house": "House"}
+        object_id = self.store.add_map_object(project.id, tool, labels.get(tool, "Milestone"), fraction)
+        self.selected_map_object_id = object_id
+        self.map_tool_combo.set_active_id("select")
+        self.update_project_details()
+        self.refresh_map_object_editor()
+        self.motivation_label.set_text(f"Added {labels.get(tool, 'map object').lower()} to the route.")
+
+    def selected_map_object(self) -> Optional[MapObject]:
+        if self.selected_map_object_id is None:
+            return None
+        obj = self.store.get_map_object(self.selected_map_object_id)
+        if obj is None or obj.project_id != self.current_project_id:
+            self.selected_map_object_id = None
+            return None
+        return obj
+
+    def refresh_map_object_editor(self) -> None:
+        obj = self.selected_map_object()
+        self.loading_map_object_editor = True
+        try:
+            self.map_object_editor.set_sensitive(obj is not None)
+            if obj is None:
+                self.map_object_kind.set_active_id("milestone")
+                self.map_object_label.set_text("")
+                self.map_object_position.set_value(50)
+                return
+            self.map_object_kind.set_active_id(obj.kind)
+            self.map_object_label.set_text(obj.label)
+            self.map_object_position.set_value(round(obj.route_fraction * 100))
+        finally:
+            self.loading_map_object_editor = False
+
+    def on_map_object_editor_changed(self, *_args) -> None:
+        if self.loading_map_object_editor:
+            return
+        obj = self.selected_map_object()
+        if obj is None:
+            return
+        kind = self.map_object_kind.get_active_id() or obj.kind
+        label = self.map_object_label.get_text()
+        fraction = self.map_object_position.get_value() / 100
+        self.store.update_map_object(obj.id, kind, label, fraction)
+        self.update_project_details()
+
+    def on_rename_map_object(self, _button: Gtk.Button) -> None:
+        obj = self.selected_map_object()
+        if obj is None:
+            return
+        dialog = self.make_dialog("Rename map object")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Rename", Gtk.ResponseType.OK)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+        name = Gtk.Entry()
+        name.set_text(obj.label)
+        name.set_placeholder_text("Object name")
+        self.add_dialog_row(box, "Name", name)
+        dialog.get_content_area().append(box)
+
+        def on_response(_dialog: Gtk.Dialog, response: int) -> None:
+            if response == Gtk.ResponseType.OK:
+                self.store.update_map_object(obj.id, obj.kind, name.get_text(), obj.route_fraction)
+                self.motivation_label.set_text("Map object renamed.")
+                self.update_project_details()
+                self.refresh_map_object_editor()
+            _dialog.destroy()
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def on_delete_map_object(self, _button: Gtk.Button) -> None:
+        obj = self.selected_map_object()
+        if obj is None:
+            return
+        self.store.delete_map_object(obj.id)
+        self.selected_map_object_id = None
+        self.update_project_details()
+        self.refresh_map_object_editor()
+        self.motivation_label.set_text("Removed map object.")
 
     # ---------- Refresh ----------
     def refresh_all(self, select_first: bool = False) -> None:
@@ -1585,8 +1944,7 @@ class QuestHoursWindow(Adw.ApplicationWindow):
             self.select_project(self.current_project_id)
         self.update_project_details()
         self.update_project_action_state()
-        self.refresh_history()
-        self.refresh_sessions()
+        self.refresh_map_object_editor()
 
     def refresh_projects(self) -> None:
         while child := self.project_list.get_first_child():
@@ -1655,6 +2013,8 @@ class QuestHoursWindow(Adw.ApplicationWindow):
             self.running,
             self.store.session_milestones(project.id),
             self.current_active_milestone(project),
+            self.store.map_objects(project.id),
+            self.selected_map_object_id,
         )
 
         self.update_project_action_state()
@@ -1663,7 +2023,8 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.project_title.set_text("Choose a project")
         self.level_progress.set_fraction(0.0)
         self.level_progress_label.set_text("0 XP to next level")
-        self.quest_scene.set_state("Choose a project", 0, 1, 0.0, False, [])
+        self.selected_map_object_id = None
+        self.quest_scene.set_state("Choose a project", 0, 1, 0.0, False, [], None, [], None)
         self.update_project_action_state()
 
     def update_project_action_state(self) -> None:
@@ -1675,155 +2036,6 @@ class QuestHoursWindow(Adw.ApplicationWindow):
         self.finish_button.set_label("Reopen" if project is not None and project.finished_at is not None else "Finish")
         can_start = project is not None and project.finished_at is None and not self.running and not self.paused
         self.start_button.set_sensitive(can_start)
-
-    def refresh_history(self) -> None:
-        while child := self.history_list.get_first_child():
-            self.history_list.remove(child)
-
-        totals = self.store.day_totals(limit=7)
-        if not totals:
-            row = Gtk.ListBoxRow()
-            label = Gtk.Label(label="No history yet.")
-            label.set_margin_top(10)
-            label.set_margin_bottom(10)
-            label.set_margin_start(12)
-            label.set_margin_end(12)
-            label.add_css_class("dim-label")
-            row.set_child(label)
-            self.history_list.append(row)
-            return
-
-        peak = max(1, max(day.total_seconds for day in totals))
-        for day in totals:
-            row = Gtk.ListBoxRow()
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            box.set_margin_top(8)
-            box.set_margin_bottom(8)
-            box.set_margin_start(12)
-            box.set_margin_end(12)
-            header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            date_label = Gtk.Label(label=day.day)
-            date_label.set_xalign(0)
-            date_label.set_hexpand(True)
-            total_label = Gtk.Label(label=format_duration_short(day.total_seconds))
-            total_label.add_css_class("dim-label")
-            header.append(date_label)
-            header.append(total_label)
-            bar = Gtk.ProgressBar()
-            bar.set_fraction(day.total_seconds / peak)
-            box.append(header)
-            box.append(bar)
-            row.set_child(box)
-            self.history_list.append(row)
-
-    def refresh_sessions(self) -> None:
-        while child := self.sessions_list.get_first_child():
-            self.sessions_list.remove(child)
-
-        sessions = self.store.recent_sessions(limit=10)
-        if not sessions:
-            row = Gtk.ListBoxRow()
-            label = Gtk.Label(label="No sessions yet. Start your first quest.")
-            label.set_margin_top(12)
-            label.set_margin_bottom(12)
-            label.set_margin_start(12)
-            label.set_margin_end(12)
-            label.add_css_class("dim-label")
-            row.set_child(label)
-            self.sessions_list.append(row)
-            return
-
-        for session in sessions:
-            row = Gtk.ListBoxRow()
-            outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            outer.set_margin_top(8)
-            outer.set_margin_bottom(8)
-            outer.set_margin_start(12)
-            outer.set_margin_end(12)
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            box.set_hexpand(True)
-            box.set_margin_top(8)
-            box.set_margin_bottom(8)
-            title = session.name if session.name else session.project_name
-            top = Gtk.Label(label=f"{title} · {format_duration_short(session.duration_seconds)}")
-            top.set_xalign(0)
-            top.add_css_class("heading")
-            when = human_datetime(session.ended_at)
-            sub = Gtk.Label(label=f"{session.project_name} · {when}" if session.name else when)
-            sub.set_xalign(0)
-            sub.add_css_class("dim-label")
-            box.append(top)
-            box.append(sub)
-            edit_button = Gtk.Button(label="Edit")
-            edit_button.connect("clicked", self.on_edit_session, session)
-            delete_button = Gtk.Button(label="Delete")
-            delete_button.add_css_class("destructive-action")
-            delete_button.connect("clicked", self.on_delete_session, session)
-            outer.append(box)
-            outer.append(edit_button)
-            outer.append(delete_button)
-            row.set_child(outer)
-            self.sessions_list.append(row)
-
-    def on_edit_session(self, _button: Gtk.Button, session: Session) -> None:
-        if self.running or self.paused:
-            self.motivation_label.set_text("Stop or pause editing until the active quest is saved.")
-            return
-        dialog = self.make_dialog("Edit session")
-        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        dialog.add_button("Save", Gtk.ResponseType.OK)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_margin_top(12)
-        box.set_margin_bottom(12)
-        box.set_margin_start(12)
-        box.set_margin_end(12)
-        name = Gtk.Entry()
-        name.set_text(session.name)
-        name.set_placeholder_text("Milestone name")
-        minutes = Gtk.SpinButton.new_with_range(0, 10000, 1)
-        minutes.set_value(max(0, session.duration_seconds / 60))
-        self.add_dialog_row(box, "Session name", name)
-        self.add_dialog_row(box, "Duration minutes", minutes)
-        dialog.get_content_area().append(box)
-
-        def on_response(_dialog: Gtk.Dialog, response: int) -> None:
-            if response == Gtk.ResponseType.OK:
-                duration_seconds = int(minutes.get_value()) * 60
-                self.store.update_session(session.id, name.get_text(), duration_seconds)
-                self.motivation_label.set_text("Session updated.")
-                self.refresh_all()
-            _dialog.destroy()
-
-        dialog.connect("response", on_response)
-        dialog.present()
-
-    def on_delete_session(self, _button: Gtk.Button, session: Session) -> None:
-        if self.running or self.paused:
-            self.motivation_label.set_text("Stop or pause editing until the active quest is saved.")
-            return
-        dialog = self.make_dialog("Delete session")
-        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        dialog.add_button("Delete", Gtk.ResponseType.OK)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_margin_top(12)
-        box.set_margin_bottom(12)
-        box.set_margin_start(12)
-        box.set_margin_end(12)
-        warning = Gtk.Label(label=f"Delete {format_duration_short(session.duration_seconds)} from {session.project_name}?")
-        warning.set_wrap(True)
-        warning.set_xalign(0)
-        box.append(warning)
-        dialog.get_content_area().append(box)
-
-        def on_response(_dialog: Gtk.Dialog, response: int) -> None:
-            if response == Gtk.ResponseType.OK:
-                self.store.delete_session(session.id)
-                self.motivation_label.set_text("Session deleted.")
-                self.refresh_all()
-            _dialog.destroy()
-
-        dialog.connect("response", on_response)
-        dialog.present()
 
     def update_timer(self, seconds: int) -> None:
         self.timer_label.set_markup(
