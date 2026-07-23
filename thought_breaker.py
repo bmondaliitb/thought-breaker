@@ -2000,6 +2000,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
                 self.store.add_edge(self.current_graph_id, self.link_source_id, node_id)
                 self.link_source_id = None
                 self.load_graph(self.current_graph_id)
+                self.link_button.set_active(False)
             self.canvas.set_link_source(self.link_source_id)
         else:
             self.selected_node_id = node_id
@@ -2038,6 +2039,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.selected_node_id = to_node_id
         self.selected_edge = None
         self.load_graph(self.current_graph_id)
+        self.link_button.set_active(False)
         self.canvas.set_link_source(None)
         self.canvas.set_selected_node(self.selected_node_id)
 
