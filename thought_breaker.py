@@ -37,8 +37,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E
 APP_ID = "io.github.bmondaliitb.ThoughtBreaker"
 APP_NAME = "Thought Breaker"
 APP_SLUG = "thought-breaker"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 LEGACY_APP_SLUG = "quest-graph"
+MACOS_XDG_MIGRATION_MARKER = ".migrated-macos-xdg-v1"
 DEFAULT_WINDOW_WIDTH = 1180
 DEFAULT_WINDOW_HEIGHT = 760
 PRIMARY_MODIFIER = (
@@ -54,6 +55,26 @@ def user_data_home() -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support"
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+
+
+def previous_macos_app_dirs() -> list[Path]:
+    if sys.platform != "darwin":
+        return []
+
+    default_data_home = Path.home() / ".local" / "share"
+    data_homes: list[Path] = []
+    configured_data_home = os.environ.get("XDG_DATA_HOME")
+    if configured_data_home:
+        data_homes.append(Path(configured_data_home))
+    data_homes.append(default_data_home)
+
+    app_dirs: list[Path] = []
+    for data_home in data_homes:
+        for slug in (APP_SLUG, LEGACY_APP_SLUG):
+            app_dir = data_home / slug
+            if app_dir not in app_dirs:
+                app_dirs.append(app_dir)
+    return app_dirs
 
 
 Color = tuple[float, float, float]
@@ -114,7 +135,10 @@ class GraphStore:
         self.graph_dir = self.app_dir / "graphs"
         self.state_path = self.app_dir / "state.json"
         self.legacy_graph_dir = data_home / LEGACY_APP_SLUG / "graphs"
+        self.macos_xdg_migration_marker = self.app_dir / MACOS_XDG_MIGRATION_MARKER
+        self.app_dir.mkdir(parents=True, exist_ok=True)
         self.migrate_legacy_graphs()
+        self.migrate_previous_macos_data()
         self.graph_dir.mkdir(parents=True, exist_ok=True)
         self.setup()
 
@@ -133,6 +157,89 @@ class GraphStore:
             if target_path.exists():
                 continue
             shutil.copy2(legacy_path, target_path)
+
+    def migrate_previous_macos_data(self) -> None:
+        if sys.platform != "darwin" or self.macos_xdg_migration_marker.exists():
+            return
+
+        source_app_dirs = [
+            app_dir
+            for app_dir in previous_macos_app_dirs()
+            if (app_dir / "graphs").is_dir()
+        ]
+        if not source_app_dirs:
+            return
+
+        self.graph_dir.mkdir(parents=True, exist_ok=True)
+        existing_paths = self.graph_paths_by_id()
+        existing_ids = set(existing_paths)
+        existing_content_ids: dict[bytes, int] = {}
+        for graph_id, existing_path in existing_paths.items():
+            try:
+                existing_content_ids[existing_path.read_bytes()] = graph_id
+            except OSError:
+                pass
+
+        next_graph_id = max(existing_ids, default=0) + 1
+        imported_count = 0
+        state_migrated = False
+
+        for source_app_dir in source_app_dirs:
+            graph_id_map: dict[int, int] = {}
+            for source_path in sorted((source_app_dir / "graphs").glob("graph-*.md")):
+                source_graph_id = self.graph_id_for_path(source_path)
+                if source_graph_id is None:
+                    continue
+                try:
+                    source_content = source_path.read_bytes()
+                except OSError:
+                    continue
+
+                if source_content in existing_content_ids:
+                    graph_id_map[source_graph_id] = existing_content_ids[source_content]
+                    continue
+
+                target_graph_id = source_graph_id
+                if target_graph_id in existing_ids:
+                    while next_graph_id in existing_ids:
+                        next_graph_id += 1
+                    target_graph_id = next_graph_id
+                    next_graph_id += 1
+
+                target_name = re.sub(
+                    r"^graph-\d+",
+                    f"graph-{target_graph_id}",
+                    source_path.name,
+                )
+                shutil.copy2(source_path, self.graph_dir / target_name)
+
+                graph_id_map[source_graph_id] = target_graph_id
+                existing_ids.add(target_graph_id)
+                existing_content_ids[source_content] = target_graph_id
+                imported_count += 1
+
+            source_state_path = source_app_dir / "state.json"
+            if state_migrated or self.state_path.exists() or not source_state_path.exists():
+                continue
+            try:
+                source_state = json.loads(source_state_path.read_text(encoding="utf-8"))
+                source_graph_id = source_state.get("graph_id")
+                node_id = source_state.get("node_id")
+                target_graph_id = graph_id_map.get(source_graph_id)
+                if target_graph_id is not None:
+                    self.write_last_focus(
+                        target_graph_id,
+                        node_id if isinstance(node_id, int) else None,
+                    )
+                    state_migrated = True
+            except (OSError, ValueError, TypeError):
+                pass
+
+        source_list = "\n".join(str(path) for path in source_app_dirs)
+        self.macos_xdg_migration_marker.write_text(
+            f"Imported {imported_count} project(s) from:\n{source_list}\n",
+            encoding="utf-8",
+        )
 
     def setup(self) -> None:
         if not self.list_graphs():

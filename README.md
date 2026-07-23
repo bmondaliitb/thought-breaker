@@ -60,6 +60,9 @@ See [macos/README.md](macos/README.md) for packaging, signing, and notarization.
 - Linux: `~/.local/share/thought-breaker/`
 - macOS: `~/Library/Application Support/thought-breaker/`
 
+On its first macOS launch, Thought Breaker imports projects left by older
+versions in `~/.local/share/thought-breaker/`.
+
 ## GNOME launcher
 
 Edit the `Exec` and `Icon` paths in `thought-breaker.desktop` if the repository

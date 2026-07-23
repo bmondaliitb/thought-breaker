@@ -10,7 +10,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(SPEC).resolve().parent.parent
 APP_NAME = "Thought Breaker"
 APP_ID = "io.github.bmondaliitb.ThoughtBreaker"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 ICON_PATH = PROJECT_ROOT / "build" / "macos" / "ThoughtBreaker.icns"
 
 if not ICON_PATH.exists():
