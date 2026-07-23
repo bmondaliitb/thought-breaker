@@ -1042,6 +1042,12 @@ class GraphCanvas(Gtk.DrawingArea):
         self.offset_y = anchor_y - world_y * self.zoom
         self.queue_draw()
 
+    def center_on_node(self, node: Node, zoom: float = 1.0) -> None:
+        self.zoom = zoom
+        self.offset_x = self.get_allocated_width() / 2 - node.x * self.zoom
+        self.offset_y = self.get_allocated_height() / 2 - node.y * self.zoom
+        self.queue_draw()
+
     def on_scroll(self, _controller: Gtk.EventControllerScroll, _dx: float, dy: float) -> bool:
         factor = 1.12 if dy < 0 else 1 / 1.12
         self.zoom_by(factor)
@@ -2304,6 +2310,10 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.load_graph(self.current_graph_id)
 
     def on_zoom_reset(self, _button: Gtk.Button) -> None:
+        main_node = next((node for node in self.nodes if node.is_goal), None)
+        if main_node is not None:
+            self.canvas.center_on_node(main_node)
+            return
         self.canvas.zoom = 1.0
         self.canvas.offset_x = 90
         self.canvas.offset_y = 80
