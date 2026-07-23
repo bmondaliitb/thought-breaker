@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import sys
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -78,6 +79,16 @@ class Edge:
     graph_id: int
     from_node_id: int
     to_node_id: int
+
+
+@dataclass(frozen=True)
+class GraphSnapshot:
+    graph_id: int
+    title: str
+    nodes: tuple[Node, ...]
+    edges: tuple[Edge, ...]
+    selected_node_id: Optional[int]
+    selected_edge: Optional[tuple[int, int]]
 
 
 class GraphStore:
@@ -143,11 +154,6 @@ class GraphStore:
         node = Node(id=1, graph_id=graph_id, title=title, detail="Start writing here.", status="todo", x=760, y=260, is_goal=True)
         self.write_graph(graph_id, title, [node], [])
         return graph_id
-
-    def rename_graph(self, graph_id: int, title: str) -> None:
-        title = title.strip() or "Untitled Map"
-        _old_title, nodes, edges = self.read_graph(graph_id)
-        self.write_graph(graph_id, title, nodes, edges)
 
     def nodes(self, graph_id: int) -> list[Node]:
         _title, nodes, _edges = self.read_graph(graph_id)
@@ -342,6 +348,19 @@ class GraphStore:
 
         for line in lines:
             stripped = line.strip()
+            if stripped.startswith(">") and stack:
+                detail_line = stripped[1:].lstrip()
+                last_id = stack[-1][1]
+                nodes = [
+                    self.with_node_detail(
+                        node,
+                        f"{node.detail}\n{detail_line}" if node.detail else detail_line,
+                    )
+                    if node.id == last_id
+                    else node
+                    for node in nodes
+                ]
+                continue
             if stripped.startswith("# "):
                 title = stripped[2:].strip() or title
                 continue
@@ -462,6 +481,9 @@ class GraphStore:
         return Node(node.id, node.graph_id, node.title, node.detail, node.status, node.x, node.y, is_goal)
 
     def write_graph(self, graph_id: int, title: str, nodes: list[Node], edges: list[Edge]) -> None:
+        goal = next((node for node in nodes if node.is_goal), None)
+        if goal is not None:
+            title = goal.title.strip() or "Untitled Map"
         current_path = self.path_for_graph(graph_id)
         path = self.path_for_graph_title(graph_id, title)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -479,6 +501,7 @@ class GraphStore:
             f"# {title.strip() or 'Untitled Map'}",
             "",
             "<!-- Edit this file directly. Nested notes connect to their parent note. -->",
+            "<!-- Note body lines use > so bullets and checkboxes stay in the note. -->",
             "<!-- Metadata keeps graph positions and extra links. -->",
             "",
         ]
@@ -502,8 +525,7 @@ class GraphStore:
                 metadata.append("to=" + ",".join(str(target_id) for target_id in extra_targets if target_id in node_by_id))
             lines.append(f"{indent}- [{checkbox_for_status(node.status)}] {node.title} {{{' '.join(metadata)}}}")
             for detail_line in node.detail.splitlines():
-                if detail_line.strip():
-                    lines.append(f"{indent}  {detail_line.strip()}")
+                lines.append(f"{indent}  > {detail_line.rstrip()}")
             for child in children.get(node.id, []):
                 write_node(child, depth + 1)
 
@@ -538,7 +560,6 @@ class GraphCanvas(Gtk.DrawingArea):
         self.selected_node_id: Optional[int] = None
         self.selected_edge: Optional[tuple[int, int]] = None
         self.link_source_id: Optional[int] = None
-        self.focus_node_id: Optional[int] = None
         self.tool_mode = "select"
         self.zoom = 1.0
         self.offset_x = 90.0
@@ -552,12 +573,11 @@ class GraphCanvas(Gtk.DrawingArea):
         self.line_drag_target: Optional[tuple[float, float]] = None
         self.on_node_clicked: Optional[Callable[[int], None]] = None
         self.on_blank_clicked: Optional[Callable[[], None]] = None
-        self.on_blank_note_requested: Optional[Callable[[float, float], None]] = None
         self.on_edge_requested: Optional[Callable[[int, int], None]] = None
         self.on_edge_clicked: Optional[Callable[[int, int], None]] = None
         self.on_node_moved: Optional[Callable[[int, float, float], None]] = None
         self.on_node_edit_requested: Optional[Callable[[int], None]] = None
-        self.on_node_rename_requested: Optional[Callable[[int], None]] = None
+        self.on_checkbox_toggled: Optional[Callable[[int, int], None]] = None
         self.set_hexpand(True)
         self.set_vexpand(True)
         self.set_draw_func(self.draw)
@@ -566,11 +586,6 @@ class GraphCanvas(Gtk.DrawingArea):
         click.set_button(1)
         click.connect("pressed", self.on_click_pressed)
         self.add_controller(click)
-
-        right_click = Gtk.GestureClick()
-        right_click.set_button(3)
-        right_click.connect("pressed", self.on_right_click_pressed)
-        self.add_controller(right_click)
 
         drag = Gtk.GestureDrag()
         drag.set_button(1)
@@ -609,30 +624,15 @@ class GraphCanvas(Gtk.DrawingArea):
         self.link_source_id = node_id if node_id in self.nodes else None
         self.queue_draw()
 
-    def set_focus_node(self, node_id: Optional[int]) -> None:
-        self.focus_node_id = node_id if node_id in self.nodes else None
-        self.queue_draw()
-
     def set_tool_mode(self, mode: str) -> None:
-        self.tool_mode = mode if mode in {"select", "note", "line"} else "select"
+        self.tool_mode = mode if mode in {"select", "line"} else "select"
         if self.tool_mode != "line":
             self.line_drag_source_id = None
             self.line_drag_target = None
         self.queue_draw()
 
     def visible_node_ids(self) -> set[int]:
-        if self.focus_node_id is None or self.focus_node_id not in self.nodes:
-            return set(self.nodes)
-        visible = {self.focus_node_id}
-        for edge in self.edges:
-            if edge.from_node_id == self.focus_node_id:
-                visible.add(edge.to_node_id)
-            if edge.to_node_id == self.focus_node_id:
-                visible.add(edge.from_node_id)
-        for node in self.nodes.values():
-            if node.is_goal:
-                visible.add(node.id)
-        return visible
+        return set(self.nodes)
 
     def screen_to_world(self, x: float, y: float) -> tuple[float, float]:
         return (x - self.offset_x) / self.zoom, (y - self.offset_y) / self.zoom
@@ -641,11 +641,58 @@ class GraphCanvas(Gtk.DrawingArea):
         return x * self.zoom + self.offset_x, y * self.zoom + self.offset_y
 
     def node_size(self, node: Node) -> tuple[float, float]:
-        if node.is_goal:
-            return 246, 124
-        if "merge" in node.title.casefold():
-            return 226, 132
-        return 226, 138
+        minimum_width = 246 if node.is_goal else 226
+        minimum_height = 124 if node.is_goal else 138
+        content_lines = [node.title, *node.detail.splitlines()]
+        longest_line = max((len(line.strip()) for line in content_lines), default=0)
+        width = max(minimum_width, min(420, 42 + longest_line * 6.4))
+        title_lines, detail_lines = self.node_text_layout(node, width)
+        detail_height = len(detail_lines) * 15 + (5 if detail_lines else 0)
+        height = max(minimum_height, 14 + len(title_lines) * 18 + detail_height + 34)
+        return width, height
+
+    def node_text_layout(
+        self,
+        node: Node,
+        width: float,
+    ) -> tuple[list[str], list[tuple[str, str, bool, int]]]:
+        character_limit = max(18, int((width - 28) / 6.5))
+        title_lines = self.wrap_text(node.title, character_limit)
+        detail_lines: list[tuple[str, str, bool, int]] = []
+        for line_index, raw_line in enumerate(node.detail.splitlines()):
+            stripped = raw_line.strip()
+            if not stripped:
+                detail_lines.append(("blank", "", False, line_index))
+                continue
+
+            checkbox = re.match(r"^(?:[-*]\s+)?\[([ xX])\]\s*(.*)$", stripped)
+            if checkbox:
+                checked = checkbox.group(1).casefold() == "x"
+                wrapped = self.wrap_text(checkbox.group(2), character_limit - 4) or [""]
+                detail_lines.append(("checkbox", wrapped[0], checked, line_index))
+                detail_lines.extend(("indent", line, checked, line_index) for line in wrapped[1:])
+                continue
+
+            box = re.match(r"^([☐☑])\s*(.*)$", stripped)
+            if box:
+                checked = box.group(1) == "☑"
+                wrapped = self.wrap_text(box.group(2), character_limit - 4) or [""]
+                detail_lines.append(("checkbox", wrapped[0], checked, line_index))
+                detail_lines.extend(("indent", line, checked, line_index) for line in wrapped[1:])
+                continue
+
+            bullet = re.match(r"^[-*•]\s+(.*)$", stripped)
+            if bullet:
+                wrapped = self.wrap_text(bullet.group(1), character_limit - 4) or [""]
+                detail_lines.append(("bullet", wrapped[0], False, line_index))
+                detail_lines.extend(("indent", line, False, line_index) for line in wrapped[1:])
+                continue
+
+            detail_lines.extend(
+                ("text", line, False, line_index)
+                for line in self.wrap_text(stripped, character_limit)
+            )
+        return title_lines, detail_lines
 
     def node_bounds(self, node: Node) -> tuple[float, float, float, float]:
         width, height = self.node_size(node)
@@ -684,6 +731,24 @@ class GraphCanvas(Gtk.DrawingArea):
             x, y, width, height = self.node_bounds(node)
             if x <= world_x <= x + width and y <= world_y <= y + height:
                 return node.id
+        return None
+
+    def hit_checkbox(self, screen_x: float, screen_y: float) -> Optional[tuple[int, int]]:
+        world_x, world_y = self.screen_to_world(screen_x, screen_y)
+        for node in reversed(list(self.nodes.values())):
+            x, y, width, _height = self.node_bounds(node)
+            title_lines, detail_lines = self.node_text_layout(node, width)
+            baseline = y + 25 + len(title_lines) * 18 + (5 if detail_lines else 0)
+            for kind, _line, _checked, line_index in detail_lines:
+                if kind == "blank":
+                    baseline += 15
+                    continue
+                if kind == "checkbox":
+                    box_x = x + 14
+                    box_y = baseline - 11
+                    if box_x - 4 <= world_x <= box_x + 14 and box_y - 4 <= world_y <= box_y + 14:
+                        return node.id, line_index
+                baseline += 15
         return None
 
     def hit_edge(self, screen_x: float, screen_y: float) -> Optional[tuple[int, int]]:
@@ -772,6 +837,10 @@ class GraphCanvas(Gtk.DrawingArea):
         return True
 
     def on_click_pressed(self, _gesture: Gtk.GestureClick, n_press: int, x: float, y: float) -> None:
+        checkbox = self.hit_checkbox(x, y)
+        if checkbox is not None and self.on_checkbox_toggled is not None:
+            self.on_checkbox_toggled(checkbox[0], checkbox[1])
+            return
         hit = self.hit_node(x, y)
         if hit is not None:
             if self.tool_mode == "line":
@@ -783,23 +852,12 @@ class GraphCanvas(Gtk.DrawingArea):
             if n_press >= 2 and self.on_node_edit_requested is not None:
                 self.on_node_edit_requested(hit)
             return
-        if self.tool_mode == "note" and self.on_blank_note_requested is not None:
-            world_x, world_y = self.screen_to_world(x, y)
-            self.on_blank_note_requested(world_x, world_y)
-            return
         edge = self.hit_edge(x, y)
         if edge is not None and self.on_edge_clicked is not None:
             self.on_edge_clicked(edge[0], edge[1])
             return
         if self.on_blank_clicked is not None:
             self.on_blank_clicked()
-
-    def on_right_click_pressed(self, _gesture: Gtk.GestureClick, _n_press: int, x: float, y: float) -> None:
-        hit = self.hit_node(x, y)
-        if hit is None:
-            return
-        if self.on_node_rename_requested is not None:
-            self.on_node_rename_requested(hit)
 
     def on_drag_begin(self, _gesture: Gtk.GestureDrag, x: float, y: float) -> None:
         self.drag_start_screen = (x, y)
@@ -1035,18 +1093,41 @@ class GraphCanvas(Gtk.DrawingArea):
         cr.set_font_size(15)
         text_x = x + 14
         text_y = y + 25
-        for line in self.wrap_text(node.title, 24, 2):
+        title_lines, detail_lines = self.node_text_layout(node, width)
+        for line in title_lines:
             cr.move_to(text_x, text_y)
             cr.show_text(line)
             text_y += 18
-        if node.detail.strip():
+        if detail_lines:
+            text_y += 5
             cr.select_font_face("Sans", 0, 0)
             cr.set_font_size(11)
             cr.set_source_rgba(*text, 0.82)
-            for line in self.wrap_text(node.detail.replace("\n", " "), 32, 3):
-                if text_y > y + height - 24:
-                    break
-                cr.move_to(text_x, text_y + 2)
+            for kind, line, checked, _line_index in detail_lines:
+                if kind == "blank":
+                    text_y += 15
+                    continue
+                line_x = text_x
+                if kind == "bullet":
+                    cr.arc(text_x + 4, text_y - 4, 2.2, 0, math.tau)
+                    cr.fill()
+                    line_x += 14
+                elif kind == "checkbox":
+                    box_size = 10
+                    box_y = text_y - 11
+                    cr.rectangle(text_x, box_y, box_size, box_size)
+                    cr.set_line_width(1.4 / self.zoom)
+                    cr.stroke()
+                    if checked:
+                        cr.set_line_width(2 / self.zoom)
+                        cr.move_to(text_x + 2, box_y + 5)
+                        cr.line_to(text_x + 4.5, box_y + 8)
+                        cr.line_to(text_x + 9, box_y + 2)
+                        cr.stroke()
+                    line_x += 16
+                elif kind == "indent":
+                    line_x += 16
+                cr.move_to(line_x, text_y)
                 cr.show_text(line)
                 text_y += 15
 
@@ -1067,29 +1148,13 @@ class GraphCanvas(Gtk.DrawingArea):
         cr.move_to(badge_x + 7, badge_y + 14)
         cr.show_text(sub)
 
-    def wrap_text(self, text: str, limit: int, max_lines: int) -> list[str]:
-        words = text.strip().split()
-        if not words:
-            return []
-        lines: list[str] = []
-        current = ""
-        for word in words:
-            candidate = word if not current else f"{current} {word}"
-            if len(candidate) <= limit:
-                current = candidate
-                continue
-            if current:
-                lines.append(current)
-            current = word[:limit]
-            if len(lines) >= max_lines:
-                break
-        if current and len(lines) < max_lines:
-            lines.append(current)
-        if len(lines) == max_lines and words:
-            joined = " ".join(words)
-            if len(joined) > sum(len(line) for line in lines) + max(0, len(lines) - 1):
-                lines[-1] = lines[-1][: max(0, limit - 3)].rstrip() + "..."
-        return lines
+    def wrap_text(self, text: str, limit: int) -> list[str]:
+        return textwrap.wrap(
+            text.strip(),
+            width=max(8, limit),
+            break_long_words=True,
+            break_on_hyphens=False,
+        )
 
     def draw_dependency_relation_halo(self, cr, node: Node, x: float, y: float, width: float, height: float) -> None:
         selected = self.selected_node_id
@@ -1137,7 +1202,6 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.sidebar_collapsed = False
         self.sidebar_width = 360
         self.loading_graph_list = False
-        self.loading_inspector = False
         self.markdown_monitor: Optional[Gio.FileMonitor] = None
         self.markdown_reload_source: Optional[int] = None
         self.markdown_page: Optional[Gtk.Widget] = None
@@ -1150,9 +1214,10 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.markdown_graph_id: Optional[int] = None
         self.markdown_dirty = False
         self.loading_markdown_buffer = False
-        self.inline_note_popover: Optional[Gtk.Popover] = None
-        self.switching_canvas_tool = False
-        self.branch_counter = 0
+        self.inline_canvas_editor: Optional[Gtk.TextView] = None
+        self.inline_canvas_editor_node: Optional[Node] = None
+        self.inline_canvas_editor_graph_id: Optional[int] = None
+        self.undo_stacks: dict[int, list[GraphSnapshot]] = {}
         self.build_ui()
         self.refresh_graphs()
         self.load_graph(self.current_graph_id, fit=True)
@@ -1219,14 +1284,17 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.canvas = GraphCanvas()
         self.canvas.on_node_clicked = self.on_canvas_node_clicked
         self.canvas.on_blank_clicked = self.on_canvas_blank_clicked
-        self.canvas.on_blank_note_requested = self.on_canvas_note_requested
         self.canvas.on_edge_requested = self.on_canvas_edge_requested
         self.canvas.on_edge_clicked = self.on_canvas_edge_clicked
         self.canvas.on_node_moved = self.on_canvas_node_moved
-        self.canvas.on_node_edit_requested = self.open_sticky_note_editor
-        self.canvas.on_node_rename_requested = self.open_node_rename_dialog
+        self.canvas.on_node_edit_requested = self.begin_inline_node_edit
+        self.canvas.on_checkbox_toggled = self.on_note_checkbox_toggled
         self.canvas.add_css_class("view")
-        graph_page.append(self.canvas)
+        self.canvas_overlay = Gtk.Overlay()
+        self.canvas_overlay.set_hexpand(True)
+        self.canvas_overlay.set_vexpand(True)
+        self.canvas_overlay.set_child(self.canvas)
+        graph_page.append(self.canvas_overlay)
         self.main_notebook.append_page(graph_page, Gtk.Label(label="Graph"))
 
         right_tools = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -1240,24 +1308,23 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         right_tools.append(self.icon_button("document-new-symbolic", "New project", self.on_new_graph))
         right_tools.append(self.icon_button("text-x-generic-symbolic", "Edit Markdown file", self.on_show_markdown_path))
-        right_tools.append(self.icon_button("insert-text-symbolic", "Edit selected sticky note", lambda _button: self.open_selected_node_dialog()))
         right_tools.append(self.icon_button("checkbox-checked-symbolic", "Mark selected note done or reopen it", self.on_toggle_done_node))
         right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-        self.sticky_button = self.icon_toggle_button("mail-message-new-symbolic", "Sticky note tool: click blank canvas to add editable notes")
-        self.sticky_button.connect("toggled", self.on_sticky_toggled)
-        right_tools.append(self.sticky_button)
-        right_tools.append(self.icon_button("list-add-symbolic", "Add sticky note at center", self.on_add_free_node))
+        right_tools.append(self.icon_button("list-add-symbolic", "Add note in empty space", self.on_add_note))
         self.link_button = self.icon_toggle_button("insert-link-symbolic", "Line tool: click or drag from one note to another")
         self.link_button.connect("toggled", self.on_link_toggled)
         right_tools.append(self.link_button)
-        delete_button = self.icon_button("user-trash-symbolic", "Delete selected", self.on_delete_node)
+        delete_button = self.icon_button("user-trash-symbolic", "Delete selected note or line (Delete)", self.on_delete_node)
         delete_button.add_css_class("destructive-action")
         right_tools.append(delete_button)
         right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         right_tools.append(self.icon_button("zoom-in-symbolic", "Zoom in", lambda _button: self.canvas.zoom_by(1.16)))
         right_tools.append(self.icon_button("zoom-out-symbolic", "Zoom out", lambda _button: self.canvas.zoom_by(1 / 1.16)))
-        right_tools.append(self.icon_button("zoom-fit-best-symbolic", "Fit graph", lambda _button: self.canvas.fit_to_nodes()))
         right_tools.append(self.icon_button("view-refresh-symbolic", "Reset view", self.on_zoom_reset))
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_window_key_pressed)
+        self.add_controller(keys)
 
     def icon_button(self, icon_name: str, tooltip: str, callback) -> Gtk.Button:
         button = Gtk.Button()
@@ -1290,7 +1357,6 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
                 label.set_margin_start(12)
                 label.set_margin_end(12)
                 row.set_child(label)
-                self.add_graph_row_rename_gesture(row)
                 self.graph_list.append(row)
                 if graph.id == self.current_graph_id:
                     active_row = row
@@ -1313,7 +1379,6 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
             self.selected_node_id = goal.id if goal is not None else None
         self.canvas.set_graph(self.nodes, self.edges, self.selected_node_id)
         self.canvas.set_selected_edge(self.selected_edge)
-        self.update_focus_view()
         if fit:
             GLib.idle_add(lambda: (self.canvas.fit_to_nodes(), False)[1])
         self.sync_markdown_editor_with_graph(graph_id)
@@ -1324,18 +1389,42 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
             return None
         return next((node for node in self.nodes if node.id == node_id), None)
 
-    def replace_node_locally(self, updated: Node) -> None:
-        self.nodes = [updated if node.id == updated.id else node for node in self.nodes]
-        self.canvas.set_graph(self.nodes, self.edges, self.selected_node_id)
-        self.update_focus_view()
-
-    def update_focus_view(self) -> None:
-        if not hasattr(self, "canvas"):
-            return
-        self.canvas.set_focus_node(None)
-
     def persist_last_focus(self) -> None:
         self.store.write_last_focus(self.current_graph_id, self.selected_node_id)
+
+    def remember_undo_state(self, graph_id: Optional[int] = None) -> None:
+        graph_id = self.current_graph_id if graph_id is None else graph_id
+        title, nodes, edges = self.store.read_graph(graph_id)
+        snapshot = GraphSnapshot(
+            graph_id=graph_id,
+            title=title,
+            nodes=tuple(nodes),
+            edges=tuple(edges),
+            selected_node_id=self.selected_node_id,
+            selected_edge=self.selected_edge,
+        )
+        stack = self.undo_stacks.setdefault(graph_id, [])
+        stack.append(snapshot)
+        del stack[:-100]
+
+    def undo_last_action(self) -> bool:
+        stack = self.undo_stacks.get(self.current_graph_id, [])
+        if not stack:
+            return False
+        snapshot = stack.pop()
+        self.store.write_graph(
+            snapshot.graph_id,
+            snapshot.title,
+            list(snapshot.nodes),
+            list(snapshot.edges),
+        )
+        self.selected_node_id = snapshot.selected_node_id
+        self.selected_edge = snapshot.selected_edge
+        self.link_source_id = None
+        self.link_button.set_active(False)
+        self.refresh_graphs()
+        self.load_graph(snapshot.graph_id)
+        return True
 
     def on_graph_row_selected(self, _listbox: Gtk.ListBox, row: Optional[Gtk.ListBoxRow]) -> None:
         if self.loading_graph_list or row is None:
@@ -1344,31 +1433,12 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         if not isinstance(graph_id, int):
             return
         if graph_id != self.current_graph_id:
+            self.finish_inline_node_edit(True)
             self.selected_node_id = None
             self.selected_edge = None
             self.link_source_id = None
             self.link_button.set_active(False)
             self.load_graph(graph_id, fit=True)
-
-    def add_graph_row_rename_gesture(self, row: Gtk.ListBoxRow) -> None:
-        right_click = Gtk.GestureClick()
-        right_click.set_button(3)
-
-        def on_pressed(_gesture: Gtk.GestureClick, _n_press: int, _x: float, _y: float) -> None:
-            graph_id = getattr(row, "graph_id", None)
-            if not isinstance(graph_id, int):
-                return
-            self.graph_list.select_row(row)
-            if graph_id != self.current_graph_id:
-                self.selected_node_id = None
-                self.selected_edge = None
-                self.link_source_id = None
-                self.link_button.set_active(False)
-                self.load_graph(graph_id, fit=True)
-            self.open_graph_rename_dialog(graph_id)
-
-        right_click.connect("pressed", on_pressed)
-        row.add_controller(right_click)
 
     def on_new_graph(self, _button: Gtk.Button) -> None:
         graph_id = self.store.create_graph("New Thought Map")
@@ -1376,35 +1446,6 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.selected_node_id = None
         self.refresh_graphs()
         self.load_graph(graph_id, fit=True)
-
-    def open_graph_rename_dialog(self, graph_id: int) -> None:
-        graph = next((item for item in self.store.list_graphs() if item.id == graph_id), None)
-        dialog = Gtk.Dialog(title="Rename project", transient_for=self, modal=True)
-        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        dialog.add_button("Rename", Gtk.ResponseType.OK)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_margin_top(12)
-        box.set_margin_bottom(12)
-        box.set_margin_start(12)
-        box.set_margin_end(12)
-        entry = Gtk.Entry()
-        entry.set_text(graph.title if graph is not None else "")
-        box.append(Gtk.Label(label="Project name"))
-        box.append(entry)
-        dialog.get_content_area().append(box)
-        entry.connect("activate", lambda _entry: dialog.response(Gtk.ResponseType.OK))
-
-        def on_response(_dialog: Gtk.Dialog, response: int) -> None:
-            if response == Gtk.ResponseType.OK:
-                self.store.rename_graph(graph_id, entry.get_text())
-                self.refresh_graphs()
-                if graph_id == self.current_graph_id:
-                    self.load_graph(self.current_graph_id)
-            _dialog.destroy()
-
-        dialog.connect("response", on_response)
-        dialog.present()
-        entry.grab_focus()
 
     def on_show_markdown_path(self, _button: Gtk.Button) -> None:
         self.open_markdown_editor_tab()
@@ -1509,6 +1550,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         graph_id = self.markdown_graph_id if self.markdown_graph_id is not None else self.current_graph_id
         path = self.store.path_for_graph(graph_id)
         start, end = self.markdown_buffer.get_bounds()
+        self.remember_undo_state(graph_id)
         path.write_text(self.markdown_buffer.get_text(start, end, True), encoding="utf-8")
         title, nodes, edges = self.store.read_graph(graph_id)
         self.store.write_graph(graph_id, title, nodes, edges)
@@ -1632,6 +1674,31 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.paned.set_position(max(352, self.sidebar_width))
         button.set_tooltip_text("Hide project list")
 
+    def on_window_key_pressed(
+        self,
+        _controller: Gtk.EventControllerKey,
+        keyval: int,
+        _keycode: int,
+        state: Gdk.ModifierType,
+    ) -> bool:
+        if self.inline_canvas_editor is not None or self.main_notebook.get_current_page() != 0:
+            return False
+        if keyval in {Gdk.KEY_z, Gdk.KEY_Z} and state & Gdk.ModifierType.CONTROL_MASK:
+            return self.undo_last_action()
+        if keyval in {Gdk.KEY_Delete, Gdk.KEY_KP_Delete}:
+            if self.selected_node_id is None and self.selected_edge is None:
+                return False
+            self.on_delete_node(None)
+            return True
+        if keyval == Gdk.KEY_Escape:
+            if self.link_button.get_active():
+                self.link_button.set_active(False)
+                return True
+            if self.selected_node_id is not None or self.selected_edge is not None:
+                self.on_canvas_blank_clicked()
+                return True
+        return False
+
     def on_canvas_node_clicked(self, node_id: int) -> None:
         self.selected_edge = None
         if self.link_button.get_active():
@@ -1639,6 +1706,9 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
                 self.link_source_id = node_id
                 self.selected_node_id = node_id
             elif self.link_source_id != node_id:
+                link = (self.link_source_id, node_id)
+                if not any((edge.from_node_id, edge.to_node_id) == link for edge in self.edges):
+                    self.remember_undo_state()
                 self.store.add_edge(self.current_graph_id, self.link_source_id, node_id)
                 self.link_source_id = None
                 self.load_graph(self.current_graph_id)
@@ -1646,7 +1716,6 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         else:
             self.selected_node_id = node_id
         self.canvas.set_selected_node(self.selected_node_id)
-        self.update_focus_view()
         self.persist_last_focus()
 
     def on_canvas_blank_clicked(self) -> None:
@@ -1658,23 +1727,18 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.selected_edge = None
         self.canvas.set_selected_node(None)
         self.canvas.set_selected_edge(None)
-        self.update_focus_view()
 
     def on_canvas_edge_clicked(self, from_node_id: int, to_node_id: int) -> None:
         self.selected_node_id = None
         self.selected_edge = (from_node_id, to_node_id)
         self.canvas.set_selected_node(None)
         self.canvas.set_selected_edge(self.selected_edge)
-        self.update_focus_view()
-
-    def on_canvas_note_requested(self, x: float, y: float) -> None:
-        node_id = self.store.add_node(self.current_graph_id, "New sticky note", "", "todo", x, y, False)
-        self.selected_node_id = node_id
-        self.selected_edge = None
-        self.load_graph(self.current_graph_id)
-        GLib.idle_add(lambda: (self.open_sticky_note_editor(node_id), False)[1])
 
     def on_canvas_edge_requested(self, from_node_id: int, to_node_id: int) -> None:
+        link = (from_node_id, to_node_id)
+        if any((edge.from_node_id, edge.to_node_id) == link for edge in self.edges):
+            return
+        self.remember_undo_state()
         self.store.add_edge(self.current_graph_id, from_node_id, to_node_id)
         self.link_source_id = None
         self.selected_node_id = to_node_id
@@ -1684,60 +1748,105 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.canvas.set_selected_node(self.selected_node_id)
 
     def on_canvas_node_moved(self, node_id: int, x: float, y: float) -> None:
+        node = self.node_by_id(node_id)
+        if node is None or (node.x == x and node.y == y):
+            return
+        self.remember_undo_state()
         self.store.move_node(node_id, x, y, self.current_graph_id)
         self.load_graph(self.current_graph_id)
 
-    def on_sticky_toggled(self, button: Gtk.ToggleButton) -> None:
-        if self.switching_canvas_tool:
+    def on_note_checkbox_toggled(self, node_id: int, line_index: int) -> None:
+        node = self.node_by_id(node_id)
+        if node is None:
             return
-        self.switching_canvas_tool = True
-        try:
-            if button.get_active():
-                self.link_button.set_active(False)
-                self.link_source_id = None
-                self.canvas.set_link_source(None)
-                self.canvas.set_tool_mode("note")
-            else:
-                self.canvas.set_tool_mode("select" if not self.link_button.get_active() else "line")
-        finally:
-            self.switching_canvas_tool = False
+        lines = node.detail.splitlines()
+        if not 0 <= line_index < len(lines):
+            return
+        line = lines[line_index]
+        checkbox = re.match(r"^(\s*(?:[-*]\s+)?)\[([ xX])\](.*)$", line)
+        if checkbox:
+            mark = " " if checkbox.group(2).casefold() == "x" else "x"
+            lines[line_index] = f"{checkbox.group(1)}[{mark}]{checkbox.group(3)}"
+        else:
+            box = re.match(r"^(\s*)([☐☑])(.*)$", line)
+            if box is None:
+                return
+            mark = "☐" if box.group(2) == "☑" else "☑"
+            lines[line_index] = f"{box.group(1)}{mark}{box.group(3)}"
+        self.remember_undo_state()
+        self.store.update_node(
+            node.id,
+            node.title,
+            "\n".join(lines),
+            node.status,
+            self.current_graph_id,
+        )
+        self.selected_node_id = node.id
+        self.load_graph(self.current_graph_id)
 
     def on_link_toggled(self, button: Gtk.ToggleButton) -> None:
-        if self.switching_canvas_tool:
-            return
-        self.switching_canvas_tool = True
-        try:
-            if button.get_active():
-                self.sticky_button.set_active(False)
-                self.link_source_id = self.selected_node_id
-                self.canvas.set_tool_mode("line")
-            else:
-                self.link_source_id = None
-                self.canvas.set_tool_mode("select" if not self.sticky_button.get_active() else "note")
-            self.canvas.set_link_source(self.link_source_id)
-        finally:
-            self.switching_canvas_tool = False
-
-    def sync_canvas_tool_mode(self) -> None:
-        if self.link_button.get_active():
+        if button.get_active():
+            self.link_source_id = self.selected_node_id
             self.canvas.set_tool_mode("line")
-        elif self.sticky_button.get_active():
-            self.canvas.set_tool_mode("note")
         else:
+            self.link_source_id = None
             self.canvas.set_tool_mode("select")
+        self.canvas.set_link_source(self.link_source_id)
 
-    def on_add_free_node(self, _button: Gtk.Button) -> None:
-        view_x = self.canvas.get_allocated_width() / 2
-        view_y = self.canvas.get_allocated_height() / 2
-        x, y = self.canvas.screen_to_world(view_x, view_y)
+    def on_add_note(self, _button: Gtk.Button) -> None:
+        x, y = self.find_empty_note_position()
+        self.remember_undo_state()
         node_id = self.store.add_node(self.current_graph_id, "New sticky note", "", "todo", x, y, False)
         self.selected_node_id = node_id
+        self.selected_edge = None
         self.load_graph(self.current_graph_id)
-        GLib.idle_add(lambda: (self.open_sticky_note_editor(node_id), False)[1])
+        GLib.idle_add(lambda: (self.begin_inline_node_edit(node_id), False)[1])
 
-    def on_delete_node(self, _button: Gtk.Button) -> None:
+    def find_empty_note_position(self) -> tuple[float, float]:
+        view_x = self.canvas.get_allocated_width() / 2
+        view_y = self.canvas.get_allocated_height() / 2
+        center_x, center_y = self.canvas.screen_to_world(view_x, view_y)
+        note_width, note_height = 226, 138
+        step_x, step_y = note_width + 36, note_height + 36
+
+        candidates = [(center_x, center_y)]
+        for ring in range(1, 13):
+            ring_offsets: list[tuple[int, int]] = []
+            for grid_y in range(-ring, ring + 1):
+                for grid_x in range(-ring, ring + 1):
+                    if max(abs(grid_x), abs(grid_y)) != ring:
+                        continue
+                    ring_offsets.append((grid_x, grid_y))
+            ring_offsets.sort(key=lambda offset: offset[0] ** 2 + offset[1] ** 2)
+            candidates.extend(
+                (center_x + grid_x * step_x, center_y + grid_y * step_y)
+                for grid_x, grid_y in ring_offsets
+            )
+
+        for x, y in candidates:
+            left = x - note_width / 2
+            top = y - note_height / 2
+            right = left + note_width
+            bottom = top + note_height
+            overlaps = False
+            for node in self.nodes:
+                node_x, node_y, node_width_existing, node_height_existing = self.canvas.node_bounds(node)
+                if (
+                    left < node_x + node_width_existing + 18
+                    and right > node_x - 18
+                    and top < node_y + node_height_existing + 18
+                    and bottom > node_y - 18
+                ):
+                    overlaps = True
+                    break
+            if not overlaps:
+                return x, y
+        return candidates[-1]
+
+    def on_delete_node(self, _button: Optional[Gtk.Button]) -> None:
         if self.selected_edge is not None:
             from_node_id, to_node_id = self.selected_edge
+            self.remember_undo_state()
             self.store.delete_edge(self.current_graph_id, from_node_id, to_node_id)
             self.selected_edge = None
             self.load_graph(self.current_graph_id)
@@ -1747,6 +1856,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
             return
         if node.is_goal:
             return
+        self.remember_undo_state()
         self.store.delete_node(node.id, self.current_graph_id)
         self.selected_node_id = None
         self.load_graph(self.current_graph_id)
@@ -1759,6 +1869,9 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.update_note_status(node, new_status)
 
     def update_note_status(self, node: Node, status: str) -> None:
+        if node.status == status:
+            return
+        self.remember_undo_state()
         self.store.update_node(node.id, node.title, node.detail, status, self.current_graph_id)
         self.selected_node_id = node.id
         self.load_graph(self.current_graph_id)
@@ -1769,167 +1882,112 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.canvas.offset_y = 80
         self.canvas.queue_draw()
 
-    def open_selected_node_dialog(self) -> None:
-        if self.selected_node_id is not None:
-            self.open_sticky_note_editor(self.selected_node_id)
-
-    def open_sticky_note_editor(self, node_id: int) -> None:
+    def begin_inline_node_edit(self, node_id: int) -> None:
         node = self.node_by_id(node_id)
         if node is None:
             return
-        if self.inline_note_popover is not None:
-            self.inline_note_popover.popdown()
+        self.finish_inline_node_edit(True)
 
         self.selected_node_id = node.id
         self.canvas.set_selected_node(node.id)
-        self.update_focus_view()
         self.persist_last_focus()
 
-        popover = Gtk.Popover()
-        popover.set_parent(self.canvas)
-        popover.set_autohide(True)
-        popover.set_has_arrow(False)
-        screen_x, screen_y = self.canvas.world_to_screen(node.x, node.y)
-        node_width, node_height = self.canvas.node_size(node)
-        rect = Gdk.Rectangle()
-        rect.x = int(screen_x - node_width * self.canvas.zoom / 2)
-        rect.y = int(screen_y - node_height * self.canvas.zoom / 2)
-        rect.width = int(node_width * self.canvas.zoom)
-        rect.height = int(node_height * self.canvas.zoom)
-        popover.set_pointing_to(rect)
+        editor = Gtk.TextView()
+        editor.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        editor.set_accepts_tab(False)
+        editor.set_halign(Gtk.Align.START)
+        editor.set_valign(Gtk.Align.START)
+        editor.add_css_class("card")
+        editor.set_tooltip_text("First line is the title. Use - item, [ ] task, or [x] task in the body.")
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_margin_top(10)
-        box.set_margin_bottom(10)
-        box.set_margin_start(10)
-        box.set_margin_end(10)
-
-        text = Gtk.TextView()
-        text.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        text.set_left_margin(8)
-        text.set_right_margin(8)
-        text.set_top_margin(8)
-        text.set_bottom_margin(8)
-        text.set_size_request(300, 170)
         initial_text = node.title
         if node.detail.strip():
             initial_text = f"{initial_text}\n{node.detail.strip()}"
-        text.get_buffer().set_text(initial_text)
+        editor.get_buffer().set_text(initial_text)
 
-        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        status_button = Gtk.Button(label="Reopen" if node.status == "done" else "Mark Done")
-        save = Gtk.Button(label="Save")
-        save.add_css_class("suggested-action")
-        controls.append(status_button)
-        controls.append(save)
+        screen_x, screen_y = self.canvas.world_to_screen(node.x, node.y)
+        node_width, node_height = self.canvas.node_size(node)
+        width = max(120, int(node_width * self.canvas.zoom))
+        height = max(80, int(node_height * self.canvas.zoom))
+        editor.set_size_request(width, height)
+        editor.set_margin_start(int(screen_x - width / 2))
+        editor.set_margin_top(int(screen_y - height / 2))
+        text_margin = max(6, int(12 * self.canvas.zoom))
+        editor.set_left_margin(text_margin)
+        editor.set_right_margin(text_margin)
+        editor.set_top_margin(max(6, int(9 * self.canvas.zoom)))
+        editor.set_bottom_margin(max(6, int(9 * self.canvas.zoom)))
 
-        box.append(text)
-        box.append(controls)
-        popover.set_child(box)
+        self.inline_canvas_editor = editor
+        self.inline_canvas_editor_node = node
+        self.inline_canvas_editor_graph_id = self.current_graph_id
+        self.canvas_overlay.add_overlay(editor)
 
-        saved = False
+        focus = Gtk.EventControllerFocus()
 
-        def save_note(status_override: Optional[str] = None) -> None:
-            nonlocal saved
-            if saved:
-                return
-            saved = True
-            start, end = text.get_buffer().get_bounds()
-            raw = text.get_buffer().get_text(start, end, True).strip()
-            lines = raw.splitlines()
-            title = next((line.strip() for line in lines if line.strip()), "New sticky note")
-            first_title_index = next((index for index, line in enumerate(lines) if line.strip()), -1)
-            detail_lines = lines[first_title_index + 1 :] if first_title_index >= 0 else []
-            detail = "\n".join(line.rstrip() for line in detail_lines).strip()
-            self.store.update_node(
-                node.id,
-                title,
-                detail,
-                status_override or node.status,
-                self.current_graph_id,
-            )
-            self.selected_node_id = node.id
-            self.load_graph(self.current_graph_id)
+        def on_focus_leave(_controller: Gtk.EventControllerFocus) -> None:
+            GLib.idle_add(lambda: (self.finish_inline_node_edit(True, editor), False)[1])
 
-        def on_closed(_popover: Gtk.Popover) -> None:
-            save_note()
-            if self.inline_note_popover is popover:
-                self.inline_note_popover = None
-            popover.unparent()
+        focus.connect("leave", on_focus_leave)
+        editor.add_controller(focus)
 
-        def on_save(_button: Gtk.Button) -> None:
-            save_note()
-            popover.popdown()
-
-        def on_status_clicked(_button: Gtk.Button) -> None:
-            save_note("todo" if node.status == "done" else "done")
-            popover.popdown()
+        keys = Gtk.EventControllerKey()
 
         def on_key_pressed(
             _controller: Gtk.EventControllerKey,
             keyval: int,
             _keycode: int,
-            state: Gdk.ModifierType,
+            _state: Gdk.ModifierType,
         ) -> bool:
             if keyval == Gdk.KEY_Escape:
-                popover.popdown()
-                return True
-            if keyval in {Gdk.KEY_Return, Gdk.KEY_KP_Enter} and state & Gdk.ModifierType.CONTROL_MASK:
-                save_note()
-                popover.popdown()
+                self.finish_inline_node_edit(True, editor)
                 return True
             return False
 
-        key_controller = Gtk.EventControllerKey()
-        key_controller.connect("key-pressed", on_key_pressed)
-        text.add_controller(key_controller)
-        save.connect("clicked", on_save)
-        status_button.connect("clicked", on_status_clicked)
-        popover.connect("closed", on_closed)
+        keys.connect("key-pressed", on_key_pressed)
+        editor.add_controller(keys)
+        editor.grab_focus()
 
-        self.inline_note_popover = popover
-        popover.popup()
-        text.grab_focus()
-
-    def open_node_rename_dialog(self, node_id: int) -> None:
-        node = self.node_by_id(node_id)
-        if node is None:
+    def finish_inline_node_edit(
+        self,
+        save: bool,
+        expected_editor: Optional[Gtk.TextView] = None,
+    ) -> None:
+        editor = self.inline_canvas_editor
+        node = self.inline_canvas_editor_node
+        graph_id = self.inline_canvas_editor_graph_id
+        if editor is None or node is None or graph_id is None:
             return
-        self.selected_node_id = node.id
-        self.canvas.set_selected_node(node.id)
-        self.update_focus_view()
-        self.persist_last_focus()
-        dialog = Gtk.Dialog(title="Rename bubble", transient_for=self, modal=True)
-        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        dialog.add_button("Rename", Gtk.ResponseType.OK)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_margin_top(12)
-        box.set_margin_bottom(12)
-        box.set_margin_start(12)
-        box.set_margin_end(12)
-        title = Gtk.Entry()
-        title.set_text(node.title)
-        box.append(Gtk.Label(label="Bubble name"))
-        box.append(title)
-        dialog.get_content_area().append(box)
-        title.connect("activate", lambda _entry: dialog.response(Gtk.ResponseType.OK))
+        if expected_editor is not None and editor is not expected_editor:
+            return
 
-        def on_response(_dialog: Gtk.Dialog, response: int) -> None:
-            if response == Gtk.ResponseType.OK:
-                self.store.update_node(
-                    node.id,
-                    title.get_text(),
-                    node.detail,
-                    node.status,
-                    self.current_graph_id,
-                )
-                self.selected_node_id = node.id
-                self.load_graph(self.current_graph_id)
-            _dialog.destroy()
+        self.inline_canvas_editor = None
+        self.inline_canvas_editor_node = None
+        self.inline_canvas_editor_graph_id = None
+        self.canvas_overlay.remove_overlay(editor)
+        if not save:
+            self.canvas.queue_draw()
+            return
 
-        dialog.connect("response", on_response)
-        dialog.present()
-        title.grab_focus()
+        start, end = editor.get_buffer().get_bounds()
+        raw = editor.get_buffer().get_text(start, end, True).strip()
+        lines = raw.splitlines()
+        title = next((line.strip() for line in lines if line.strip()), "New sticky note")
+        first_title_index = next((index for index, line in enumerate(lines) if line.strip()), -1)
+        detail_lines = lines[first_title_index + 1 :] if first_title_index >= 0 else []
+        detail = "\n".join(line.rstrip() for line in detail_lines).strip()
+        if title == node.title and detail == node.detail:
+            self.canvas.queue_draw()
+            return
+        self.remember_undo_state(graph_id)
+        self.store.update_node(node.id, title, detail, node.status, graph_id)
+
+        if graph_id == self.current_graph_id:
+            self.selected_node_id = node.id
+            self.refresh_graphs()
+            self.load_graph(graph_id)
+        else:
+            self.refresh_graphs()
 
 def normalize_status(value: str) -> str:
     return value if value in STATUS_LABELS else "todo"
