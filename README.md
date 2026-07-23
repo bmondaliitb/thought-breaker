@@ -61,7 +61,8 @@ See [macos/README.md](macos/README.md) for packaging, signing, and notarization.
 - macOS: `~/Library/Application Support/thought-breaker/`
 
 On its first macOS launch, Thought Breaker imports projects left by older
-versions in `~/.local/share/thought-breaker/`.
+versions in `~/.local/share/thought-breaker/` and the former
+`quest-graph/` data folders.
 
 ## GNOME launcher
 

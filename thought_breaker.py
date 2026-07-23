@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,9 +38,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E
 APP_ID = "io.github.bmondaliitb.ThoughtBreaker"
 APP_NAME = "Thought Breaker"
 APP_SLUG = "thought-breaker"
-APP_VERSION = "0.1.1"
+APP_VERSION = "0.1.2"
 LEGACY_APP_SLUG = "quest-graph"
-MACOS_XDG_MIGRATION_MARKER = ".migrated-macos-xdg-v1"
+MACOS_DATA_MIGRATION_MARKER = ".migrated-macos-data-v2"
 DEFAULT_WINDOW_WIDTH = 1180
 DEFAULT_WINDOW_HEIGHT = 760
 PRIMARY_MODIFIER = (
@@ -61,11 +62,12 @@ def previous_macos_app_dirs() -> list[Path]:
     if sys.platform != "darwin":
         return []
 
+    native_data_home = Path.home() / "Library" / "Application Support"
     default_data_home = Path.home() / ".local" / "share"
-    data_homes: list[Path] = []
+    data_homes = [native_data_home]
     configured_data_home = os.environ.get("XDG_DATA_HOME")
     if configured_data_home:
-        data_homes.append(Path(configured_data_home))
+        data_homes.append(Path(configured_data_home).expanduser())
     data_homes.append(default_data_home)
 
     app_dirs: list[Path] = []
@@ -75,6 +77,28 @@ def previous_macos_app_dirs() -> list[Path]:
             if app_dir not in app_dirs:
                 app_dirs.append(app_dir)
     return app_dirs
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Replace a text file without exposing a partially written file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Optional[Path] = None
+    try:
+        file_descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=path.parent,
+        )
+        temporary_path = Path(temporary_name)
+        with os.fdopen(file_descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 Color = tuple[float, float, float]
@@ -135,7 +159,7 @@ class GraphStore:
         self.graph_dir = self.app_dir / "graphs"
         self.state_path = self.app_dir / "state.json"
         self.legacy_graph_dir = data_home / LEGACY_APP_SLUG / "graphs"
-        self.macos_xdg_migration_marker = self.app_dir / MACOS_XDG_MIGRATION_MARKER
+        self.macos_data_migration_marker = self.app_dir / MACOS_DATA_MIGRATION_MARKER
         self.app_dir.mkdir(parents=True, exist_ok=True)
         self.migrate_legacy_graphs()
         self.migrate_previous_macos_data()
@@ -159,13 +183,14 @@ class GraphStore:
             shutil.copy2(legacy_path, target_path)
 
     def migrate_previous_macos_data(self) -> None:
-        if sys.platform != "darwin" or self.macos_xdg_migration_marker.exists():
+        if sys.platform != "darwin" or self.macos_data_migration_marker.exists():
             return
 
+        current_app_dir = self.app_dir.resolve()
         source_app_dirs = [
             app_dir
             for app_dir in previous_macos_app_dirs()
-            if (app_dir / "graphs").is_dir()
+            if app_dir.resolve() != current_app_dir and (app_dir / "graphs").is_dir()
         ]
         if not source_app_dirs:
             return
@@ -182,6 +207,7 @@ class GraphStore:
 
         next_graph_id = max(existing_ids, default=0) + 1
         imported_count = 0
+        discovered_count = 0
         state_migrated = False
 
         for source_app_dir in source_app_dirs:
@@ -190,6 +216,7 @@ class GraphStore:
                 source_graph_id = self.graph_id_for_path(source_path)
                 if source_graph_id is None:
                     continue
+                discovered_count += 1
                 try:
                     source_content = source_path.read_bytes()
                 except OSError:
@@ -235,10 +262,13 @@ class GraphStore:
             except (OSError, ValueError, TypeError):
                 pass
 
+        if discovered_count == 0:
+            return
+
         source_list = "\n".join(str(path) for path in source_app_dirs)
-        self.macos_xdg_migration_marker.write_text(
+        atomic_write_text(
+            self.macos_data_migration_marker,
             f"Imported {imported_count} project(s) from:\n{source_list}\n",
-            encoding="utf-8",
         )
 
     def setup(self) -> None:
@@ -298,7 +328,7 @@ class GraphStore:
     def write_last_focus(self, graph_id: int, node_id: Optional[int]) -> None:
         self.app_dir.mkdir(parents=True, exist_ok=True)
         state = {"graph_id": graph_id, "node_id": node_id}
-        self.state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        atomic_write_text(self.state_path, json.dumps(state, indent=2) + "\n")
 
     def add_node(
         self,
@@ -616,11 +646,8 @@ class GraphStore:
         goal = next((node for node in nodes if node.is_goal), None)
         if goal is not None:
             title = goal.title.strip() or "Untitled Map"
-        current_path = self.path_for_graph(graph_id)
         path = self.path_for_graph_title(graph_id, title)
         path.parent.mkdir(parents=True, exist_ok=True)
-        if current_path.exists() and current_path != path and not path.exists():
-            current_path.replace(path)
         node_by_id = {node.id: node for node in nodes}
         primary_parent = self.primary_parent_map(nodes, edges)
         children: dict[Optional[int], list[Node]] = {}
@@ -669,7 +696,10 @@ class GraphStore:
             if node.id not in visited:
                 write_node(node, 0)
 
-        path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        atomic_write_text(path, "\n".join(lines).rstrip() + "\n")
+        for old_path in self.graph_dir.glob("graph-*.md"):
+            if old_path != path and self.graph_id_for_path(old_path) == graph_id:
+                old_path.unlink()
 
     def primary_parent_map(self, nodes: list[Node], edges: list[Edge]) -> dict[int, Optional[int]]:
         node_by_id = {node.id: node for node in nodes}
@@ -1778,7 +1808,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         path = self.store.path_for_graph(graph_id)
         start, end = self.markdown_buffer.get_bounds()
         self.remember_undo_state(graph_id)
-        path.write_text(self.markdown_buffer.get_text(start, end, True), encoding="utf-8")
+        atomic_write_text(path, self.markdown_buffer.get_text(start, end, True))
         title, nodes, edges = self.store.read_graph(graph_id)
         self.store.write_graph(graph_id, title, nodes, edges)
         self.current_graph_id = graph_id
@@ -2383,6 +2413,11 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         if expected_editor is not None and editor is not expected_editor:
             return
 
+        raw = ""
+        if save:
+            start, end = editor.get_buffer().get_bounds()
+            raw = editor.get_buffer().get_text(start, end, True).strip()
+
         self.inline_canvas_editor = None
         self.inline_canvas_editor_container = None
         self.inline_canvas_editor_node = None
@@ -2392,8 +2427,6 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
             self.canvas.queue_draw()
             return
 
-        start, end = editor.get_buffer().get_bounds()
-        raw = editor.get_buffer().get_text(start, end, True).strip()
         lines = raw.splitlines()
         title = next((line.strip() for line in lines if line.strip()), "New sticky note")
         first_title_index = next((index for index, line in enumerate(lines) if line.strip()), -1)
