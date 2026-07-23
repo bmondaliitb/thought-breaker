@@ -34,12 +34,26 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 
-APP_ID = "io.github.example.ThoughtBreaker"
+APP_ID = "io.github.bmondaliitb.ThoughtBreaker"
 APP_NAME = "Thought Breaker"
 APP_SLUG = "thought-breaker"
+APP_VERSION = "0.1.0"
 LEGACY_APP_SLUG = "quest-graph"
 DEFAULT_WINDOW_WIDTH = 1180
 DEFAULT_WINDOW_HEIGHT = 760
+PRIMARY_MODIFIER = (
+    Gdk.ModifierType.META_MASK
+    if sys.platform == "darwin"
+    else Gdk.ModifierType.CONTROL_MASK
+)
+SHORTCUT_MODIFIERS = PRIMARY_MODIFIER | Gdk.ModifierType.CONTROL_MASK
+SAVE_SHORTCUT_LABEL = "⌘S" if sys.platform == "darwin" else "Ctrl+S"
+
+
+def user_data_home() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support"
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
 
 
 Color = tuple[float, float, float]
@@ -95,7 +109,7 @@ class GraphSnapshot:
 
 class GraphStore:
     def __init__(self) -> None:
-        data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+        data_home = user_data_home()
         self.app_dir = data_home / APP_SLUG
         self.graph_dir = self.app_dir / "graphs"
         self.state_path = self.app_dir / "state.json"
@@ -1300,7 +1314,12 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_content(outer)
 
-        header = Adw.HeaderBar()
+        if sys.platform == "darwin":
+            header = Gtk.HeaderBar()
+            if hasattr(header, "set_use_native_controls"):
+                header.set_use_native_controls(True)
+        else:
+            header = Adw.HeaderBar()
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         title = Gtk.Label(label=APP_NAME)
         title.add_css_class("heading")
@@ -1785,7 +1804,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
     ) -> bool:
         if self.inline_canvas_editor is not None or self.main_notebook.get_current_page() != 0:
             return False
-        if keyval in {Gdk.KEY_z, Gdk.KEY_Z} and state & Gdk.ModifierType.CONTROL_MASK:
+        if keyval in {Gdk.KEY_z, Gdk.KEY_Z} and state & SHORTCUT_MODIFIERS:
             return self.undo_last_action()
         if keyval in {Gdk.KEY_Delete, Gdk.KEY_KP_Delete}:
             if (
@@ -2165,7 +2184,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         editor.set_accepts_tab(False)
         editor.add_css_class("card")
         editor.set_tooltip_text(
-            "First line is the title. Ctrl+S saves; Esc cancels. "
+            f"First line is the title. {SAVE_SHORTCUT_LABEL} saves; Esc cancels. "
             "Use - item, [ ] task, or [x] task in the body."
         )
 
@@ -2235,7 +2254,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         state: Gdk.ModifierType,
         editor: Gtk.TextView,
     ) -> bool:
-        if keyval in {Gdk.KEY_s, Gdk.KEY_S} and state & Gdk.ModifierType.CONTROL_MASK:
+        if keyval in {Gdk.KEY_s, Gdk.KEY_S} and state & SHORTCUT_MODIFIERS:
             self.finish_inline_node_edit(True, editor)
             return True
         if keyval == Gdk.KEY_Escape:

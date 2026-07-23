@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+project_root="$(cd -- "${script_dir}/.." && pwd)"
+venv_dir="${project_root}/.venv-macos"
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "The macOS app bundle must be built on macOS." >&2
+    exit 1
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "Python 3 is required." >&2
+    exit 1
+fi
+
+if ! python3 -c \
+    'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Adw, Gtk' \
+    >/dev/null 2>&1; then
+    echo "GTK4, Libadwaita, and PyGObject are missing." >&2
+    echo "Install them with: brew install pygobject3 gtk4 libadwaita adwaita-icon-theme" >&2
+    exit 1
+fi
+
+"${script_dir}/create-icns.sh"
+
+if [[ ! -x "${venv_dir}/bin/python" ]]; then
+    python3 -m venv --system-site-packages "${venv_dir}"
+fi
+
+"${venv_dir}/bin/python" -m pip install \
+    --requirement "${script_dir}/requirements-build.txt"
+
+cd "${project_root}"
+"${venv_dir}/bin/python" -m PyInstaller \
+    --noconfirm \
+    --clean \
+    "${script_dir}/ThoughtBreaker.spec"
+
+echo
+echo "Built ${project_root}/dist/Thought Breaker.app"
+echo "Open it with: open \"${project_root}/dist/Thought Breaker.app\""

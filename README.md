@@ -4,7 +4,7 @@ A small GNOME-style thought-mapping app built with Python, GTK4, and
 Libadwaita. Break an idea into sticky notes, arrange them freely, and connect
 related thoughts on a zoomable canvas.
 
-## Run
+## Run on Linux
 
 ```bash
 python3 thought_breaker.py
@@ -24,6 +24,26 @@ Ubuntu/Debian:
 sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
 ```
 
+## Run on macOS
+
+Install the native dependencies with Homebrew:
+
+```bash
+brew install python pygobject3 gtk4 libadwaita adwaita-icon-theme
+python3 thought_breaker.py
+```
+
+On macOS, the editor uses Command+S to save and Command+Z to undo.
+
+To create a double-clickable application bundle:
+
+```bash
+./macos/build-macos.sh
+open "dist/Thought Breaker.app"
+```
+
+See [macos/README.md](macos/README.md) for packaging, signing, and notarization.
+
 ## Features
 
 - Create separate thought graphs.
@@ -37,14 +57,13 @@ sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
 
 ## Data location
 
-```text
-~/.local/share/thought-breaker/
-```
+- Linux: `~/.local/share/thought-breaker/`
+- macOS: `~/Library/Application Support/thought-breaker/`
 
 ## GNOME launcher
 
-Edit `thought-breaker.desktop` and replace `/ABSOLUTE/PATH/TO` with the
-repository's absolute path, then copy it to:
+Edit the `Exec` and `Icon` paths in `thought-breaker.desktop` if the repository
+is located elsewhere, then copy it to:
 
 ```bash
 mkdir -p ~/.local/share/applications

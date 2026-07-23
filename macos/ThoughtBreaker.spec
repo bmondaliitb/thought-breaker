@@ -1,0 +1,80 @@
+# -*- mode: python ; coding: utf-8 -*-
+
+import plistlib
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(SPECPATH).parent.parent
+APP_NAME = "Thought Breaker"
+APP_ID = "io.github.bmondaliitb.ThoughtBreaker"
+APP_VERSION = "0.1.0"
+ICON_PATH = PROJECT_ROOT / "build" / "macos" / "ThoughtBreaker.icns"
+
+if not ICON_PATH.exists():
+    raise SystemExit(
+        "The macOS icon is missing. Run ./macos/create-icns.sh before PyInstaller."
+    )
+
+with (PROJECT_ROOT / "macos" / "Info.plist").open("rb") as plist_file:
+    INFO_PLIST = plistlib.load(plist_file)
+
+
+a = Analysis(
+    [str(PROJECT_ROOT / "thought_breaker.py")],
+    pathex=[str(PROJECT_ROOT)],
+    binaries=[],
+    datas=[],
+    hiddenimports=[],
+    hookspath=[],
+    hooksconfig={
+        "gi": {
+            "icons": ["Adwaita"],
+            "themes": ["Adwaita"],
+            "languages": ["en"],
+            "module-versions": {
+                "Gdk": "4.0",
+                "Gtk": "4.0",
+            },
+        },
+    },
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name=APP_NAME,
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+
+collection = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name=APP_NAME,
+)
+
+app = BUNDLE(
+    collection,
+    name=f"{APP_NAME}.app",
+    icon=str(ICON_PATH),
+    bundle_identifier=APP_ID,
+    version=APP_VERSION,
+    info_plist=INFO_PLIST,
+)
