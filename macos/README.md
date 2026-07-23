@@ -27,6 +27,10 @@ PyInstaller does not cross-compile. An Apple Silicon Mac creates an Apple
 Silicon app, and an Intel Mac creates an Intel app. Build once on each
 architecture if both need to be distributed.
 
+The build also verifies that the bundle contains Pycairo and PyGObject's Cairo
+integration. Without those modules the application window can open, but its
+custom-drawn graph canvas cannot render.
+
 ## Sign and notarize a release
 
 Unsigned local builds are suitable for development. Public downloads should

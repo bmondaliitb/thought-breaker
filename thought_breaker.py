@@ -26,8 +26,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+import cairo
 import gi
 
+gi.require_foreign("cairo")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Pango", "1.0")
@@ -38,7 +40,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E
 APP_ID = "io.github.bmondaliitb.ThoughtBreaker"
 APP_NAME = "Thought Breaker"
 APP_SLUG = "thought-breaker"
-APP_VERSION = "0.1.2"
+APP_VERSION = "0.1.3"
 LEGACY_APP_SLUG = "quest-graph"
 MACOS_DATA_MIGRATION_MARKER = ".migrated-macos-data-v2"
 DEFAULT_WINDOW_WIDTH = 1180

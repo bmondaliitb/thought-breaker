@@ -17,9 +17,9 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 if ! python3 -c \
-    'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Adw, Gtk' \
+    'import cairo, gi; gi.require_foreign("cairo"); gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Adw, Gtk' \
     >/dev/null 2>&1; then
-    echo "GTK4, Libadwaita, and PyGObject are missing." >&2
+    echo "GTK4, Libadwaita, PyGObject, or Pycairo is missing." >&2
     echo "Install them with: brew install pygobject3 gtk4 libadwaita adwaita-icon-theme" >&2
     exit 1
 fi
@@ -44,6 +44,16 @@ cd "${project_root}"
     --clean \
     "${script_dir}/ThoughtBreaker.spec"
 
+app_path="${project_root}/dist/Thought Breaker.app"
+if ! find "${app_path}/Contents" -type f -name '_gi_cairo*.so' -print -quit | grep -q .; then
+    echo "The app bundle is missing PyGObject's Cairo integration (_gi_cairo)." >&2
+    exit 1
+fi
+if ! find "${app_path}/Contents" -type f -name '_cairo*.so' -print -quit | grep -q .; then
+    echo "The app bundle is missing Pycairo (_cairo)." >&2
+    exit 1
+fi
+
 echo
-echo "Built ${project_root}/dist/Thought Breaker.app"
-echo "Open it with: open \"${project_root}/dist/Thought Breaker.app\""
+echo "Built ${app_path}"
+echo "Open it with: open \"${app_path}\""

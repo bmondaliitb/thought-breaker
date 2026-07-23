@@ -10,7 +10,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(SPEC).resolve().parent.parent
 APP_NAME = "Thought Breaker"
 APP_ID = "io.github.bmondaliitb.ThoughtBreaker"
-APP_VERSION = "0.1.2"
+APP_VERSION = "0.1.3"
 ICON_PATH = PROJECT_ROOT / "build" / "macos" / "ThoughtBreaker.icns"
 
 if not ICON_PATH.exists():
@@ -28,7 +28,9 @@ a = Analysis(
     pathex=[str(PROJECT_ROOT)],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    # Gtk.DrawingArea passes a cairo.Context through PyGObject's dynamically
+    # loaded foreign marshaler. PyInstaller cannot infer either import.
+    hiddenimports=["cairo", "gi._gi_cairo"],
     hookspath=[],
     hooksconfig={
         "gi": {
