@@ -27,7 +27,8 @@ sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
 ## Features
 
 - Create separate thought graphs.
-- Add, edit, move, and connect sticky-note nodes.
+- Add, edit, move, and connect sticky notes with directional dependency arrows.
+- See which notes still need prerequisites and which are ready to start.
 - Mark notes as todo, doing, done, or blocked.
 - Choose a main thought for each graph.
 - Pan and zoom across the canvas.
