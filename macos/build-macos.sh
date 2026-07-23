@@ -4,6 +4,7 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd -- "${script_dir}/.." && pwd)"
 venv_dir="${project_root}/.venv-macos"
+icon_path="${project_root}/build/macos/ThoughtBreaker.icns"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
     echo "The macOS app bundle must be built on macOS." >&2
@@ -24,6 +25,11 @@ if ! python3 -c \
 fi
 
 "${script_dir}/create-icns.sh"
+
+if [[ ! -f "${icon_path}" ]]; then
+    echo "Icon generation did not create the expected file: ${icon_path}" >&2
+    exit 1
+fi
 
 if [[ ! -x "${venv_dir}/bin/python" ]]; then
     python3 -m venv --system-site-packages "${venv_dir}"

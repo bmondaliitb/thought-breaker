@@ -4,7 +4,10 @@ import plistlib
 from pathlib import Path
 
 
-PROJECT_ROOT = Path(SPECPATH).parent.parent
+# SPEC is the full path to this file. Its parent is macos/, so one more parent
+# is the repository root. Using SPEC avoids ambiguity in SPECPATH, which is
+# already the directory containing the spec file.
+PROJECT_ROOT = Path(SPEC).resolve().parent.parent
 APP_NAME = "Thought Breaker"
 APP_ID = "io.github.bmondaliitb.ThoughtBreaker"
 APP_VERSION = "0.1.0"
@@ -12,7 +15,8 @@ ICON_PATH = PROJECT_ROOT / "build" / "macos" / "ThoughtBreaker.icns"
 
 if not ICON_PATH.exists():
     raise SystemExit(
-        "The macOS icon is missing. Run ./macos/create-icns.sh before PyInstaller."
+        f"The macOS icon is missing at {ICON_PATH}. "
+        "Run ./macos/create-icns.sh before PyInstaller."
     )
 
 with (PROJECT_ROOT / "macos" / "Info.plist").open("rb") as plist_file:
