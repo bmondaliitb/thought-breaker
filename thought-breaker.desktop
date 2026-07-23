@@ -2,7 +2,7 @@
 Type=Application
 Name=Thought Breaker
 Comment=Sticky-note thought mapping
-Exec=python3 /mnt/nvme0n1p4/hobby/quest-hours-blocky/thought_breaker.py
-Icon=/mnt/nvme0n1p4/hobby/quest-hours-blocky/icons/icon.png
+Exec=python3 /ABSOLUTE/PATH/TO/thought_breaker.py
+Icon=/ABSOLUTE/PATH/TO/icons/icon.png
 Terminal=false
 Categories=Utility;Office;GTK;

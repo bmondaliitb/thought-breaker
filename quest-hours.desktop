@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Quest Hours
-Comment=Gamified project time tracker
-Exec=python3 /mnt/nvme0n1p4/hobby/quest-hours-blocky/quest_hours.py
-Icon=/mnt/nvme0n1p4/hobby/quest-hours-blocky/icons/icon.png
-Terminal=false
-Categories=Utility;Office;GTK;
