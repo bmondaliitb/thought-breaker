@@ -61,6 +61,88 @@ class GraphStoreTests(unittest.TestCase):
 
             self.assertEqual([path.name for path in graph_files], [f"graph-{graph_id}-renamed-title.md"])
 
+    def test_done_main_thought_moves_project_to_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            data_home = Path(temporary_directory)
+            with mock.patch.object(thought_breaker, "user_data_home", return_value=data_home):
+                store = thought_breaker.GraphStore()
+                graph_id = store.create_graph("Finished Project")
+                goal = next(node for node in store.nodes(graph_id) if node.is_goal)
+
+                archived = store.update_node(
+                    goal.id,
+                    goal.title,
+                    goal.detail,
+                    "done",
+                    graph_id,
+                )
+
+                active_ids = {graph.id for graph in store.list_graphs()}
+                finished_projects = store.list_archived_graphs()
+                archived_goal = next(
+                    node
+                    for node in store.nodes(graph_id)
+                    if node.is_goal
+                )
+                archived_paths = list(store.archive_dir.glob("graph-*.md"))
+
+            self.assertTrue(archived)
+            self.assertNotIn(graph_id, active_ids)
+            self.assertEqual(
+                [(graph.id, graph.title) for graph in finished_projects],
+                [(graph_id, "Finished Project")],
+            )
+            self.assertEqual(archived_goal.status, "done")
+            self.assertEqual(len(archived_paths), 1)
+            self.assertIn("# Finished Project", archived_paths[0].read_text(encoding="utf-8"))
+
+    def test_archived_project_id_is_not_reused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            data_home = Path(temporary_directory)
+            with mock.patch.object(thought_breaker, "user_data_home", return_value=data_home):
+                store = thought_breaker.GraphStore()
+                graph_id = store.create_graph("Finished Project")
+                goal = next(node for node in store.nodes(graph_id) if node.is_goal)
+                store.update_node(goal.id, goal.title, goal.detail, "done", graph_id)
+
+                next_graph_id = store.create_graph("Next Project")
+
+            self.assertGreater(next_graph_id, graph_id)
+
+    def test_store_restart_archives_finished_markdown_project(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            data_home = Path(temporary_directory)
+            with mock.patch.object(thought_breaker, "user_data_home", return_value=data_home):
+                store = thought_breaker.GraphStore()
+                graph_id = store.create_graph("Finished on Disk")
+                goal = next(node for node in store.nodes(graph_id) if node.is_goal)
+                _title, nodes, edges = store.read_graph(graph_id)
+                nodes = [
+                    thought_breaker.Node(
+                        node.id,
+                        node.graph_id,
+                        node.title,
+                        node.detail,
+                        "done" if node.id == goal.id else node.status,
+                        node.x,
+                        node.y,
+                        node.is_goal,
+                    )
+                    for node in nodes
+                ]
+                store.write_graph(graph_id, "Finished on Disk", nodes, edges)
+
+                restarted_store = thought_breaker.GraphStore()
+
+                active_ids = {graph.id for graph in restarted_store.list_graphs()}
+                archived_ids = {
+                    restarted_store.graph_id_for_path(path)
+                    for path in restarted_store.archive_dir.glob("graph-*.md")
+                }
+
+            self.assertNotIn(graph_id, active_ids)
+            self.assertIn(graph_id, archived_ids)
+
     def test_macos_v2_migration_imports_legacy_projects_after_target_exists(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             home = Path(temporary_directory)

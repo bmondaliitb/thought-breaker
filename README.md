@@ -50,6 +50,7 @@ See [macos/README.md](macos/README.md) for packaging, signing, and notarization.
 - Add, edit, move, and connect sticky notes with directional dependency arrows.
 - See which notes still need prerequisites and which are ready to start.
 - Mark notes as todo, doing, done, or blocked.
+- Automatically archive a project when its main thought is marked done.
 - Choose a main thought for each graph.
 - Pan and zoom across the canvas.
 - Undo recent graph edits.
@@ -59,6 +60,11 @@ See [macos/README.md](macos/README.md) for packaging, signing, and notarization.
 
 - Linux: `~/.local/share/thought-breaker/`
 - macOS: `~/Library/Application Support/thought-breaker/`
+
+Active projects are stored in `graphs/`. Finished projects are moved to
+`Finished Projects/`. In the sidebar, current projects appear above a divider
+and finished projects appear in a read-only folder below it. The finished
+projects folder is collapsed by default.
 
 On its first macOS launch, Thought Breaker imports projects left by older
 versions in `~/.local/share/thought-breaker/` and the former

@@ -159,6 +159,7 @@ class GraphStore:
         data_home = user_data_home()
         self.app_dir = data_home / APP_SLUG
         self.graph_dir = self.app_dir / "graphs"
+        self.archive_dir = self.app_dir / "Finished Projects"
         self.state_path = self.app_dir / "state.json"
         self.legacy_graph_dir = data_home / LEGACY_APP_SLUG / "graphs"
         self.macos_data_migration_marker = self.app_dir / MACOS_DATA_MIGRATION_MARKER
@@ -166,6 +167,7 @@ class GraphStore:
         self.migrate_legacy_graphs()
         self.migrate_previous_macos_data()
         self.graph_dir.mkdir(parents=True, exist_ok=True)
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
         self.setup()
 
     def migrate_legacy_graphs(self) -> None:
@@ -274,6 +276,7 @@ class GraphStore:
         )
 
     def setup(self) -> None:
+        self.archive_finished_graphs()
         if not self.list_graphs():
             self.seed_graph()
             return
@@ -302,6 +305,17 @@ class GraphStore:
             title, _nodes, _edges = self.parse_graph(path, graph_id, persist_missing_ids=False)
             graphs.append(Graph(id=graph_id, title=title))
         return sorted(graphs, key=lambda graph: graph.id)
+
+    def list_archived_graphs(self) -> list[Graph]:
+        graphs: list[Graph] = []
+        for graph_id, path in sorted(self.archived_graph_paths_by_id().items()):
+            title, _nodes, _edges = self.parse_graph(
+                path,
+                graph_id,
+                persist_missing_ids=False,
+            )
+            graphs.append(Graph(id=graph_id, title=title))
+        return graphs
 
     def create_graph(self, title: str) -> int:
         title = title.strip() or "New Thought Map"
@@ -359,10 +373,17 @@ class GraphStore:
         self.write_graph(graph_id, graph_title, nodes, edges)
         return node_id
 
-    def update_node(self, node_id: int, title: str, detail: str, status: str, graph_id: Optional[int] = None) -> None:
+    def update_node(
+        self,
+        node_id: int,
+        title: str,
+        detail: str,
+        status: str,
+        graph_id: Optional[int] = None,
+    ) -> bool:
         graph_id = graph_id if graph_id is not None else self.graph_id_for_node(node_id)
         if graph_id is None:
-            return
+            return False
         graph_title, nodes, edges = self.read_graph(graph_id)
         nodes = [
             Node(
@@ -380,6 +401,10 @@ class GraphStore:
             for node in nodes
         ]
         self.write_graph(graph_id, graph_title, nodes, edges)
+        updated_node = next((node for node in nodes if node.id == node_id), None)
+        if updated_node is not None and updated_node.is_goal and updated_node.status == "done":
+            return self.archive_graph(graph_id)
+        return False
 
     def move_node(self, node_id: int, x: float, y: float, graph_id: Optional[int] = None) -> None:
         graph_id = graph_id if graph_id is not None else self.graph_id_for_node(node_id)
@@ -426,6 +451,32 @@ class GraphStore:
             deleted = True
         return deleted
 
+    def archive_graph(self, graph_id: int) -> bool:
+        source_path = self.graph_paths_by_id().get(graph_id)
+        if source_path is None:
+            return False
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
+        archive_path = self.archive_dir / source_path.name
+        suffix = 2
+        while archive_path.exists():
+            archive_path = self.archive_dir / f"{source_path.stem}-{suffix}{source_path.suffix}"
+            suffix += 1
+        source_path.replace(archive_path)
+        return True
+
+    def archive_finished_graphs(self) -> list[int]:
+        archived_ids: list[int] = []
+        for graph_id, path in list(self.graph_paths_by_id().items()):
+            _title, nodes, _edges = self.parse_graph(
+                path,
+                graph_id,
+                persist_missing_ids=False,
+            )
+            goal = next((node for node in nodes if node.is_goal), None)
+            if goal is not None and goal.status == "done" and self.archive_graph(graph_id):
+                archived_ids.append(graph_id)
+        return archived_ids
+
     def add_edge(self, graph_id: int, from_node_id: int, to_node_id: int) -> None:
         if from_node_id == to_node_id:
             return
@@ -442,10 +493,21 @@ class GraphStore:
         return title, nodes, edges
 
     def path_for_graph(self, graph_id: int) -> Path:
-        return self.graph_paths_by_id().get(graph_id, self.graph_dir / f"graph-{graph_id}.md")
+        active_path = self.graph_paths_by_id().get(graph_id)
+        if active_path is not None:
+            return active_path
+        return self.archived_graph_paths_by_id().get(
+            graph_id,
+            self.graph_dir / f"graph-{graph_id}.md",
+        )
 
     def path_for_graph_title(self, graph_id: int, title: str) -> Path:
-        return self.graph_dir / f"graph-{graph_id}-{self.slugify_title(title)}.md"
+        directory = (
+            self.archive_dir
+            if self.is_graph_archived(graph_id)
+            else self.graph_dir
+        )
+        return directory / f"graph-{graph_id}-{self.slugify_title(title)}.md"
 
     def slugify_title(self, title: str) -> str:
         slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")
@@ -465,6 +527,23 @@ class GraphStore:
                 selected[graph_id] = path
         return selected
 
+    def archived_graph_paths_by_id(self) -> dict[int, Path]:
+        selected: dict[int, Path] = {}
+        for path in sorted(self.archive_dir.glob("graph-*.md")):
+            graph_id = self.graph_id_for_path(path)
+            if graph_id is None:
+                continue
+            current = selected.get(graph_id)
+            if current is None or self.path_preference(path) > self.path_preference(current):
+                selected[graph_id] = path
+        return selected
+
+    def is_graph_archived(self, graph_id: int) -> bool:
+        return (
+            graph_id not in self.graph_paths_by_id()
+            and graph_id in self.archived_graph_paths_by_id()
+        )
+
     def path_preference(self, path: Path) -> tuple[int, float, str]:
         graph_id = self.graph_id_for_path(path)
         has_title = int(graph_id is not None and path.stem != f"graph-{graph_id}")
@@ -481,6 +560,7 @@ class GraphStore:
 
     def next_graph_id(self) -> int:
         ids = [graph.id for graph in self.list_graphs()]
+        ids.extend(self.archived_graph_paths_by_id())
         return max(ids, default=0) + 1
 
     def next_node_id(self, nodes: list[Node]) -> int:
@@ -699,7 +779,7 @@ class GraphStore:
                 write_node(node, 0)
 
         atomic_write_text(path, "\n".join(lines).rstrip() + "\n")
-        for old_path in self.graph_dir.glob("graph-*.md"):
+        for old_path in path.parent.glob("graph-*.md"):
             if old_path != path and self.graph_id_for_path(old_path) == graph_id:
                 old_path.unlink()
 
@@ -1492,6 +1572,11 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.sidebar_scroller.set_child(sidebar)
         self.paned.set_start_child(self.sidebar_scroller)
 
+        current_projects_label = Gtk.Label(label="Current Projects")
+        current_projects_label.set_xalign(0)
+        current_projects_label.add_css_class("heading")
+        sidebar.append(current_projects_label)
+
         self.graph_list = Gtk.ListBox()
         self.graph_list.add_css_class("boxed-list")
         self.graph_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
@@ -1499,6 +1584,43 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.graph_list.connect("row-selected", self.on_graph_row_selected)
         self.graph_list.connect("row-activated", self.on_graph_row_activated)
         sidebar.append(self.graph_list)
+
+        project_divider = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        project_divider.set_margin_top(4)
+        project_divider.set_margin_bottom(4)
+        sidebar.append(project_divider)
+
+        self.finished_projects_expander = Gtk.Expander()
+        self.finished_projects_expander.set_expanded(False)
+        finished_projects_header = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+        )
+        finished_projects_header.append(
+            Gtk.Image.new_from_icon_name("folder-symbolic")
+        )
+        finished_projects_label = Gtk.Label(label="Finished Projects")
+        finished_projects_label.set_xalign(0)
+        finished_projects_label.add_css_class("heading")
+        finished_projects_header.append(finished_projects_label)
+        self.finished_projects_expander.set_label_widget(
+            finished_projects_header
+        )
+
+        self.finished_graph_list = Gtk.ListBox()
+        self.finished_graph_list.add_css_class("boxed-list")
+        self.finished_graph_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.finished_graph_list.set_activate_on_single_click(True)
+        self.finished_graph_list.connect(
+            "row-selected",
+            self.on_finished_graph_row_selected,
+        )
+        self.finished_graph_list.connect(
+            "row-activated",
+            self.on_finished_graph_row_activated,
+        )
+        self.finished_projects_expander.set_child(self.finished_graph_list)
+        sidebar.append(self.finished_projects_expander)
 
         main = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         main.set_margin_top(12)
@@ -1547,10 +1669,25 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         right_tools.append(self.sidebar_toggle)
         right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         right_tools.append(self.icon_button("document-new-symbolic", "New project", self.on_new_graph))
-        right_tools.append(self.icon_button("text-x-generic-symbolic", "Edit Markdown file", self.on_show_markdown_path))
-        right_tools.append(self.icon_button("checkbox-checked-symbolic", "Mark selected note done or reopen it", self.on_toggle_done_node))
+        self.markdown_button = self.icon_button(
+            "text-x-generic-symbolic",
+            "Edit Markdown file",
+            self.on_show_markdown_path,
+        )
+        right_tools.append(self.markdown_button)
+        self.done_button = self.icon_button(
+            "checkbox-checked-symbolic",
+            "Mark selected note done or reopen it",
+            self.on_toggle_done_node,
+        )
+        right_tools.append(self.done_button)
         right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-        right_tools.append(self.icon_button("list-add-symbolic", "Add note in empty space", self.on_add_note))
+        self.add_note_button = self.icon_button(
+            "list-add-symbolic",
+            "Add note in empty space",
+            self.on_add_note,
+        )
+        right_tools.append(self.add_note_button)
         self.link_button = self.icon_toggle_button(
             "insert-link-symbolic",
             "Dependency arrow: drag prerequisite → dependent note",
@@ -1564,6 +1701,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         )
         delete_button.add_css_class("destructive-action")
         right_tools.append(delete_button)
+        self.delete_button = delete_button
         right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         right_tools.append(self.icon_button("zoom-in-symbolic", "Zoom in", lambda _button: self.canvas.zoom_by(1.16)))
         right_tools.append(self.icon_button("zoom-out-symbolic", "Zoom out", lambda _button: self.canvas.zoom_by(1 / 1.16)))
@@ -1603,27 +1741,53 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         try:
             while child := self.graph_list.get_first_child():
                 self.graph_list.remove(child)
+            while child := self.finished_graph_list.get_first_child():
+                self.finished_graph_list.remove(child)
             active_row: Optional[Gtk.ListBoxRow] = None
+            finished_row: Optional[Gtk.ListBoxRow] = None
             for graph in self.store.list_graphs():
-                row = Gtk.ListBoxRow()
-                row.graph_id = graph.id  # type: ignore[attr-defined]
-                label = Gtk.Label(label=graph.title)
-                label.set_xalign(0)
-                label.set_margin_top(10)
-                label.set_margin_bottom(10)
-                label.set_margin_start(12)
-                label.set_margin_end(12)
-                row.set_child(label)
+                row = self.project_list_row(graph)
                 self.graph_list.append(row)
                 if graph.id == self.current_graph_id:
                     active_row = row
+            for graph in self.store.list_archived_graphs():
+                row = self.project_list_row(graph, finished=True)
+                self.finished_graph_list.append(row)
+                if graph.id == self.current_graph_id:
+                    finished_row = row
             if active_row is not None:
                 self.graph_list.select_row(active_row)
+            elif finished_row is not None:
+                self.finished_graph_list.select_row(finished_row)
         finally:
             self.loading_graph_list = False
 
+    def project_list_row(
+        self,
+        graph: Graph,
+        finished: bool = False,
+    ) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        row.graph_id = graph.id  # type: ignore[attr-defined]
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        content.set_margin_top(10)
+        content.set_margin_bottom(10)
+        content.set_margin_start(12)
+        content.set_margin_end(12)
+        if finished:
+            content.append(
+                Gtk.Image.new_from_icon_name("checkbox-checked-symbolic")
+            )
+        label = Gtk.Label(label=graph.title)
+        label.set_xalign(0)
+        label.set_hexpand(True)
+        content.append(label)
+        row.set_child(content)
+        return row
+
     def load_graph(self, graph_id: int, fit: bool = False) -> None:
         self.current_graph_id = graph_id
+        self.set_finished_project_mode(self.store.is_graph_archived(graph_id))
         self.watch_markdown_file(graph_id)
         self.nodes = self.store.nodes(graph_id)
         self.edges = self.store.edges(graph_id)
@@ -1641,6 +1805,18 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.sync_markdown_editor_with_graph(graph_id)
         self.persist_last_focus()
 
+    def set_finished_project_mode(self, finished: bool) -> None:
+        if finished and self.link_button.get_active():
+            self.link_button.set_active(False)
+        for button in (
+            self.markdown_button,
+            self.done_button,
+            self.add_note_button,
+            self.link_button,
+            self.delete_button,
+        ):
+            button.set_sensitive(not finished)
+
     def node_by_id(self, node_id: Optional[int]) -> Optional[Node]:
         if node_id is None:
             return None
@@ -1651,6 +1827,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
 
     def remember_undo_state(self, graph_id: Optional[int] = None) -> None:
         graph_id = self.current_graph_id if graph_id is None else graph_id
+        if self.store.is_graph_archived(graph_id):
+            return
         title, nodes, edges = self.store.read_graph(graph_id)
         snapshot = GraphSnapshot(
             graph_id=graph_id,
@@ -1665,6 +1843,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         del stack[:-100]
 
     def undo_last_action(self) -> bool:
+        if self.store.is_graph_archived(self.current_graph_id):
+            return False
         stack = self.undo_stacks.get(self.current_graph_id, [])
         if not stack:
             return False
@@ -1689,6 +1869,9 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         graph_id = getattr(row, "graph_id", None)
         if not isinstance(graph_id, int):
             return
+        self.loading_graph_list = True
+        self.finished_graph_list.unselect_all()
+        self.loading_graph_list = False
         self.finish_inline_node_edit(True)
         self.selection_scope = "graph"
         if graph_id != self.current_graph_id:
@@ -1704,6 +1887,38 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
             self.finish_inline_node_edit(True)
             self.selection_scope = "graph"
 
+    def on_finished_graph_row_selected(
+        self,
+        _listbox: Gtk.ListBox,
+        row: Optional[Gtk.ListBoxRow],
+    ) -> None:
+        if self.loading_graph_list or row is None:
+            return
+        graph_id = getattr(row, "graph_id", None)
+        if not isinstance(graph_id, int):
+            return
+        self.loading_graph_list = True
+        self.graph_list.unselect_all()
+        self.loading_graph_list = False
+        self.finish_inline_node_edit(True)
+        self.selection_scope = "graph"
+        if graph_id != self.current_graph_id:
+            self.selected_node_id = None
+            self.selected_edge = None
+            self.link_source_id = None
+            self.link_button.set_active(False)
+            self.load_graph(graph_id, fit=True)
+
+    def on_finished_graph_row_activated(
+        self,
+        _listbox: Gtk.ListBox,
+        row: Gtk.ListBoxRow,
+    ) -> None:
+        graph_id = getattr(row, "graph_id", None)
+        if isinstance(graph_id, int):
+            self.finish_inline_node_edit(True)
+            self.selection_scope = "graph"
+
     def on_new_graph(self, _button: Gtk.Button) -> None:
         graph_id = self.store.create_graph("New Thought Map")
         self.current_graph_id = graph_id
@@ -1713,6 +1928,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.load_graph(graph_id, fit=True)
 
     def on_show_markdown_path(self, _button: Gtk.Button) -> None:
+        if self.store.is_graph_archived(self.current_graph_id):
+            return
         self.open_markdown_editor_tab()
 
     def open_markdown_editor_tab(self) -> None:
@@ -1813,14 +2030,20 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         if self.markdown_buffer is None:
             return False
         graph_id = self.markdown_graph_id if self.markdown_graph_id is not None else self.current_graph_id
+        if self.store.is_graph_archived(graph_id):
+            return False
         path = self.store.path_for_graph(graph_id)
         start, end = self.markdown_buffer.get_bounds()
         self.remember_undo_state(graph_id)
         atomic_write_text(path, self.markdown_buffer.get_text(start, end, True))
         title, nodes, edges = self.store.read_graph(graph_id)
         self.store.write_graph(graph_id, title, nodes, edges)
+        archived = graph_id in self.store.archive_finished_graphs()
         self.current_graph_id = graph_id
         self.set_markdown_dirty(False)
+        if archived:
+            self.show_next_graph_after_archive(graph_id)
+            return True
         self.refresh_graphs()
         self.load_graph(graph_id, fit=True)
         self.load_markdown_editor_from_disk(force=True)
@@ -1912,6 +2135,9 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
     def reload_markdown_from_disk(self) -> bool:
         self.markdown_reload_source = None
         current_id = self.current_graph_id
+        archived_ids = self.store.archive_finished_graphs()
+        if current_id in archived_ids and self.markdown_page is not None:
+            self.close_markdown_editor()
         if not self.store.path_for_graph(current_id).exists():
             graphs = self.store.list_graphs()
             if not graphs:
@@ -1952,6 +2178,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         if keyval in {Gdk.KEY_z, Gdk.KEY_Z} and state & SHORTCUT_MODIFIERS:
             return self.undo_last_action()
         if keyval in {Gdk.KEY_Delete, Gdk.KEY_KP_Delete}:
+            if self.store.is_graph_archived(self.current_graph_id):
+                return False
             if (
                 self.selection_scope != "graph"
                 and self.selected_node_id is None
@@ -2035,6 +2263,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
 
     def on_canvas_edge_requested(self, from_node_id: int, to_node_id: int) -> None:
         self.finish_inline_node_edit(True)
+        if self.store.is_graph_archived(self.current_graph_id):
+            return
         self.selection_scope = "canvas"
         link = (from_node_id, to_node_id)
         if any((edge.from_node_id, edge.to_node_id) == link for edge in self.edges):
@@ -2050,6 +2280,9 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.canvas.set_selected_node(self.selected_node_id)
 
     def on_canvas_node_moved(self, node_id: int, x: float, y: float) -> None:
+        if self.store.is_graph_archived(self.current_graph_id):
+            self.load_graph(self.current_graph_id)
+            return
         node = self.node_by_id(node_id)
         if node is None or (node.x == x and node.y == y):
             return
@@ -2058,6 +2291,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.load_graph(self.current_graph_id)
 
     def on_note_checkbox_toggled(self, node_id: int, line_index: int) -> None:
+        if self.store.is_graph_archived(self.current_graph_id):
+            return
         node = self.node_by_id(node_id)
         if node is None:
             return
@@ -2088,6 +2323,12 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
 
     def on_link_toggled(self, button: Gtk.ToggleButton) -> None:
         self.finish_inline_node_edit(True)
+        if (
+            button.get_active()
+            and self.store.is_graph_archived(self.current_graph_id)
+        ):
+            button.set_active(False)
+            return
         if button.get_active():
             self.link_source_id = self.selected_node_id
             self.canvas.set_tool_mode("line")
@@ -2097,6 +2338,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.canvas.set_link_source(self.link_source_id)
 
     def on_add_note(self, _button: Gtk.Button) -> None:
+        if self.store.is_graph_archived(self.current_graph_id):
+            return
         self.selection_scope = "canvas"
         x, y = self.find_empty_note_position()
         self.remember_undo_state()
@@ -2201,6 +2444,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         dialog.present()
 
     def on_delete_selected(self, _button: Optional[Gtk.Button]) -> None:
+        if self.store.is_graph_archived(self.current_graph_id):
+            return
         if self.selection_scope == "graph":
             graph = next(
                 (item for item in self.store.list_graphs() if item.id == self.current_graph_id),
@@ -2302,12 +2547,43 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.update_note_status(node, new_status)
 
     def update_note_status(self, node: Node, status: str) -> None:
+        if self.store.is_graph_archived(self.current_graph_id):
+            return
         if node.status == status:
             return
         self.remember_undo_state()
-        self.store.update_node(node.id, node.title, node.detail, status, self.current_graph_id)
+        graph_id = self.current_graph_id
+        archived = self.store.update_node(
+            node.id,
+            node.title,
+            node.detail,
+            status,
+            graph_id,
+        )
+        if archived:
+            self.show_next_graph_after_archive(graph_id)
+            return
         self.selected_node_id = node.id
         self.load_graph(self.current_graph_id)
+
+    def show_next_graph_after_archive(self, graph_id: int) -> None:
+        if self.markdown_page is not None and self.markdown_graph_id == graph_id:
+            self.close_markdown_editor()
+        self.undo_stacks.pop(graph_id, None)
+        remaining = self.store.list_graphs()
+        next_graph_id = (
+            remaining[0].id
+            if remaining
+            else self.store.create_graph("New Thought Map")
+        )
+        self.current_graph_id = next_graph_id
+        self.selected_node_id = None
+        self.selected_edge = None
+        self.selection_scope = "graph"
+        self.link_source_id = None
+        self.link_button.set_active(False)
+        self.refresh_graphs()
+        self.load_graph(next_graph_id, fit=True)
 
     def on_zoom_reset(self, _button: Gtk.Button) -> None:
         main_node = next((node for node in self.nodes if node.is_goal), None)
@@ -2320,6 +2596,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.canvas.queue_draw()
 
     def begin_inline_node_edit(self, node_id: int, start_empty: bool = False) -> None:
+        if self.store.is_graph_archived(self.current_graph_id):
+            return
         node = self.node_by_id(node_id)
         if node is None:
             return
