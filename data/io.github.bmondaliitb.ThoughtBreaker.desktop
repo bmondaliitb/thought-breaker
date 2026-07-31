@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Thought Breaker
+Comment=Break ideas into connected sticky notes
+Exec=thought-breaker
+Icon=io.github.bmondaliitb.ThoughtBreaker
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.bmondaliitb.ThoughtBreaker
+Categories=Office;ProjectManagement;GTK;
+Keywords=thoughts;ideas;notes;mind map;planning;dependencies;

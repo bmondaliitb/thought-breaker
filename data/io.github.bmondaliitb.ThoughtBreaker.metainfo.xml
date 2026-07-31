@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.bmondaliitb.ThoughtBreaker</id>
+  <metadata_license>GPL-3.0-or-later</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Thought Breaker</name>
+  <summary>Turn ideas into connected, actionable notes</summary>
+  <developer id="io.github.bmondaliitb">
+    <name>Buddhadeb Mondal</name>
+  </developer>
+
+  <description>
+    <p>
+      Thought Breaker is a visual thought-mapping app. Break a large idea into
+      sticky notes, arrange the notes freely, and connect prerequisites to the
+      work they unlock.
+    </p>
+    <p>
+      Track each note as todo, doing, done, or blocked. Projects are saved as
+      readable Markdown files and completed projects are archived automatically.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.bmondaliitb.ThoughtBreaker.desktop</launchable>
+  <provides>
+    <binary>thought-breaker</binary>
+  </provides>
+  <url type="homepage">https://github.com/bmondaliitb/thought-breaker</url>
+  <url type="bugtracker">https://github.com/bmondaliitb/thought-breaker/issues</url>
+  <url type="vcs-browser">https://github.com/bmondaliitb/thought-breaker</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/bmondaliitb/thought-breaker/v0.1.3/data/screenshots/thought-breaker.png</image>
+      <caption>Arrange notes and connect dependencies on a zoomable canvas</caption>
+    </screenshot>
+  </screenshots>
+
+  <releases>
+    <release version="0.1.3" date="2026-07-31">
+      <description>
+        <p>
+          Adds finished-project archiving, Markdown persistence, dependency
+          tracking, and a native GTK4 interface.
+        </p>
+      </description>
+    </release>
+  </releases>
+
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+</component>

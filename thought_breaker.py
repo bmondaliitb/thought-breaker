@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Buddhadeb Mondal
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 Thought Breaker - a sticky-note thought mapping app.
 

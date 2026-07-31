@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Thought Breaker
-StartupWMClass=io.github.bmondaliitb.ThoughtBreaker
-Comment=Sticky-note thought mapping
-Exec=python3 /mnt/nvme0n1p4/hobby/thought-breaker/thought_breaker.py
-Icon=/mnt/nvme0n1p4/hobby/thought-breaker/icons/thought-breaker-logo.png
-Terminal=false
-Categories=Office;GTK;

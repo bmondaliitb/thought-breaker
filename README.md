@@ -4,6 +4,9 @@ A small GNOME-style thought-mapping app built with Python, GTK4, and
 Libadwaita. Break an idea into sticky notes, arrange them freely, and connect
 related thoughts on a zoomable canvas.
 
+Thought Breaker is free software released under the
+[GNU General Public License v3.0 or later](LICENSE).
+
 ## Run on Linux
 
 ```bash
@@ -72,10 +75,22 @@ versions in `~/.local/share/thought-breaker/` and the former
 
 ## GNOME launcher
 
-Edit the `Exec` and `Icon` paths in `thought-breaker.desktop` if the repository
-is located elsewhere, then copy it to:
+Install the app and its desktop integration under `/usr/local`:
 
 ```bash
-mkdir -p ~/.local/share/applications
-cp thought-breaker.desktop ~/.local/share/applications/
+sudo make install PREFIX=/usr/local
+```
+
+Packagers can stage the installation by setting `DESTDIR`.
+
+## Linux packages
+
+The Fedora RPM recipe is in
+[`packaging/fedora/thought-breaker.spec`](packaging/fedora/thought-breaker.spec).
+The Ubuntu Snap Store recipe is in [`snap/snapcraft.yaml`](snap/snapcraft.yaml).
+
+Validate the source, desktop metadata, and AppStream metadata with:
+
+```bash
+make check
 ```

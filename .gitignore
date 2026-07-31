@@ -5,3 +5,14 @@ __pycache__/
 .venv-macos/
 build/
 dist/
+
+*.rpm
+*.snap
+*.tar.gz
+packaging/fedora/rpmbuild/
+
+# Snapcraft working directories
+.craft/
+parts/
+prime/
+stage/
