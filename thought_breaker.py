@@ -42,7 +42,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E
 APP_ID = "io.github.bmondaliitb.ThoughtBreaker"
 APP_NAME = "Thought Breaker"
 APP_SLUG = "thought-breaker"
-APP_VERSION = "0.1.3"
+APP_VERSION = "0.1.4"
 LEGACY_APP_SLUG = "quest-graph"
 MACOS_DATA_MIGRATION_MARKER = ".migrated-macos-data-v2"
 DEFAULT_WINDOW_WIDTH = 1180

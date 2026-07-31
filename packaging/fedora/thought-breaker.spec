@@ -1,5 +1,5 @@
 Name:           thought-breaker
-Version:        0.1.3
+Version:        0.1.4
 Release:        1%{?dist}
 Summary:        Visual thought mapping with connected sticky notes
 
@@ -50,5 +50,8 @@ python3 -m unittest discover -s tests -v
 %{_metainfodir}/io.github.bmondaliitb.ThoughtBreaker.metainfo.xml
 
 %changelog
+* Fri Jul 31 2026 Buddhadeb Mondal <buddhadeb.mondal@cern.ch> - 0.1.4-1
+- Add Fedora and Ubuntu store integration
+
 * Fri Jul 31 2026 Buddhadeb Mondal <buddhadeb.mondal@cern.ch> - 0.1.3-1
 - Initial Fedora package
