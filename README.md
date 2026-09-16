@@ -4,6 +4,9 @@ A small GNOME-style thought-mapping app built with Python, GTK4, and
 Libadwaita. Break an idea into sticky notes, arrange them freely, and connect
 related thoughts on a zoomable canvas.
 
+The same GTK application runs on KDE Plasma; no separate Qt frontend is
+needed. The desktop entry is toolkit-neutral so KDE can manage it normally.
+
 Thought Breaker is free software released under the
 [GNU General Public License v3.0 or later](LICENSE).
 
@@ -24,7 +27,7 @@ sudo dnf install python3-gobject gtk4 libadwaita
 Ubuntu/Debian:
 
 ```bash
-sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1
 ```
 
 ## Run on macOS

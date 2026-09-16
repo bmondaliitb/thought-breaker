@@ -7,5 +7,5 @@ Icon=io.github.bmondaliitb.ThoughtBreaker
 Terminal=false
 StartupNotify=true
 StartupWMClass=io.github.bmondaliitb.ThoughtBreaker
-Categories=Office;ProjectManagement;GTK;
+Categories=Office;ProjectManagement;
 Keywords=thoughts;ideas;notes;mind map;planning;dependencies;

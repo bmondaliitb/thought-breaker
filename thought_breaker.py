@@ -1598,9 +1598,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=8,
         )
-        finished_projects_header.append(
-            Gtk.Image.new_from_icon_name("folder-symbolic")
-        )
+        finished_projects_header.append(self.icon_image("folder-symbolic", 20))
         finished_projects_label = Gtk.Label(label="Finished Projects")
         finished_projects_label.set_xalign(0)
         finished_projects_label.add_css_class("heading")
@@ -1720,7 +1718,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
 
     def icon_button(self, icon_name: str, tooltip: str, callback) -> Gtk.Button:
         button = Gtk.Button()
-        button.set_child(Gtk.Image.new_from_icon_name(icon_name))
+        button.set_child(self.icon_image(icon_name, 20))
         button.set_tooltip_text(tooltip)
         button.set_size_request(36, 36)
 
@@ -1731,9 +1729,40 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         button.connect("clicked", on_clicked)
         return button
 
+    def icon_image(self, icon_name: str, size: int = 20) -> Gtk.Image:
+        """Use clear, theme-native action icons on Breeze and other GTK themes."""
+        kde_icon_names = {
+            "open-menu-symbolic": ("application-menu", "show-menu", icon_name),
+            "document-new-symbolic": ("document-new", icon_name),
+            "text-x-generic-symbolic": ("document-edit", "text-x-generic", icon_name),
+            "checkbox-checked-symbolic": ("emblem-checked", icon_name),
+            "list-add-symbolic": ("list-add", icon_name),
+            "insert-link-symbolic": ("standard-connector", "lines-connector", "insert-link", icon_name),
+            # Keep the symbolic trash icon first: some Breeze GTK setups
+            # advertise the regular edit-delete asset but render it blank.
+            "user-trash-symbolic": ("user-trash-symbolic", "edit-delete", "trash-empty"),
+            "zoom-in-symbolic": ("zoom-in", icon_name),
+            "zoom-out-symbolic": ("zoom-out", icon_name),
+            "view-refresh-symbolic": ("view-refresh", icon_name),
+            "folder-symbolic": ("folder", icon_name),
+        }
+        candidates = kde_icon_names.get(icon_name, (icon_name,))
+        selected_name = icon_name
+        try:
+            theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+            selected_name = next(
+                (candidate for candidate in candidates if theme.has_icon(candidate)),
+                icon_name,
+            )
+        except (AttributeError, TypeError):
+            pass
+        image = Gtk.Image.new_from_icon_name(selected_name)
+        image.set_pixel_size(size)
+        return image
+
     def icon_toggle_button(self, icon_name: str, tooltip: str) -> Gtk.ToggleButton:
         button = Gtk.ToggleButton()
-        button.set_child(Gtk.Image.new_from_icon_name(icon_name))
+        button.set_child(self.icon_image(icon_name, 20))
         button.set_tooltip_text(tooltip)
         button.set_size_request(36, 36)
         return button
@@ -1777,9 +1806,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         content.set_margin_start(12)
         content.set_margin_end(12)
         if finished:
-            content.append(
-                Gtk.Image.new_from_icon_name("checkbox-checked-symbolic")
-            )
+            content.append(self.icon_image("checkbox-checked-symbolic", 18))
         label = Gtk.Label(label=graph.title)
         label.set_xalign(0)
         label.set_hexpand(True)
