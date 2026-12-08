@@ -8,6 +8,7 @@ dist/
 
 *.rpm
 *.snap
+*.deb
 *.tar.gz
 packaging/fedora/rpmbuild/
 

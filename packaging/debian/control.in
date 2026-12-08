@@ -1,0 +1,10 @@
+Package: thought-breaker
+Version: @VERSION@
+Section: graphics
+Priority: optional
+Architecture: all
+Maintainer: Buddhadeb Mondal <buddhadeb.mondal@cern.ch>
+Depends: python3 (>= 3.10), python3-gi, python3-cairo, python3-gi-cairo, gir1.2-gtk-4.0, gir1.2-adw-1
+Description: Visual thought mapping with connected sticky notes
+ Thought Breaker helps break an idea into sticky notes, arrange them freely,
+ and connect related work with directional dependency arrows.

@@ -1514,7 +1514,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.selection_scope = "canvas"
         self.link_source_id: Optional[int] = None
         self.sidebar_collapsed = False
-        self.sidebar_width = 360
+        self.sidebar_width = 260
         self.loading_graph_list = False
         self.markdown_monitor: Optional[Gio.FileMonitor] = None
         self.markdown_reload_source: Optional[int] = None
@@ -1550,10 +1550,12 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         title = Gtk.Label(label=APP_NAME)
         title.add_css_class("heading")
-        subtitle = Gtk.Label(label="Break thoughts into sticky notes and connect them.")
-        subtitle.add_css_class("dim-label")
+        self.project_subtitle = Gtk.Label()
+        self.project_subtitle.set_ellipsize(Pango.EllipsizeMode.END)
+        self.project_subtitle.set_max_width_chars(40)
+        self.project_subtitle.add_css_class("dim-label")
         title_box.append(title)
-        title_box.append(subtitle)
+        title_box.append(self.project_subtitle)
         header.set_title_widget(title_box)
         outer.append(header)
 
@@ -1567,17 +1569,20 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         sidebar.set_margin_bottom(16)
         sidebar.set_margin_start(16)
         sidebar.set_margin_end(16)
-        sidebar.set_size_request(320, -1)
         self.sidebar_scroller = Gtk.ScrolledWindow()
         self.sidebar_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.sidebar_scroller.set_min_content_width(352)
+        self.sidebar_scroller.set_min_content_width(210)
         self.sidebar_scroller.set_child(sidebar)
         self.paned.set_start_child(self.sidebar_scroller)
 
         current_projects_label = Gtk.Label(label="Current Projects")
         current_projects_label.set_xalign(0)
         current_projects_label.add_css_class("heading")
-        sidebar.append(current_projects_label)
+        project_heading = Gtk.Box(spacing=8)
+        current_projects_label.set_hexpand(True)
+        project_heading.append(current_projects_label)
+        project_heading.append(self.icon_button("document-new-symbolic", "New project", self.on_new_graph))
+        sidebar.append(project_heading)
 
         self.graph_list = Gtk.ListBox()
         self.graph_list.add_css_class("boxed-list")
@@ -1659,53 +1664,66 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         graph_page.append(self.canvas_overlay)
         self.main_notebook.append_page(graph_page, Gtk.Label(label="Graph"))
 
-        right_tools = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        right_tools.set_valign(Gtk.Align.START)
-        right_tools.set_size_request(42, -1)
-        main.append(right_tools)
+        toolbar = Gtk.Box(spacing=6)
+        graph_page.prepend(toolbar)
 
         self.sidebar_toggle = self.icon_toggle_button("open-menu-symbolic", "Show or hide project list")
         self.sidebar_toggle.connect("toggled", self.on_sidebar_toggled)
-        right_tools.append(self.sidebar_toggle)
-        right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-        right_tools.append(self.icon_button("document-new-symbolic", "New project", self.on_new_graph))
+        header.pack_start(self.sidebar_toggle)
         self.markdown_button = self.icon_button(
             "text-x-generic-symbolic",
             "Edit Markdown file",
             self.on_show_markdown_path,
         )
-        right_tools.append(self.markdown_button)
+        header.pack_end(self.markdown_button)
         self.done_button = self.icon_button(
             "checkbox-checked-symbolic",
             "Mark selected note done or reopen it",
             self.on_toggle_done_node,
         )
-        right_tools.append(self.done_button)
-        right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         self.add_note_button = self.icon_button(
             "list-add-symbolic",
             "Add note in empty space",
             self.on_add_note,
         )
-        right_tools.append(self.add_note_button)
+        self.add_note_button.set_label("Add note")
+        self.add_note_button.add_css_class("suggested-action")
+        toolbar.append(self.add_note_button)
         self.link_button = self.icon_toggle_button(
             "insert-link-symbolic",
             "Dependency arrow: drag prerequisite → dependent note",
         )
         self.link_button.connect("toggled", self.on_link_toggled)
-        right_tools.append(self.link_button)
+        link_content = Gtk.Box(spacing=6)
+        link_content.append(self.icon_image("insert-link-symbolic"))
+        link_content.append(Gtk.Label(label="Connect"))
+        self.link_button.set_child(link_content)
+        toolbar.append(self.link_button)
+        toolbar.append(self.done_button)
+        self.selection_menu = Gtk.MenuButton(label="More")
+        toolbar.append(self.selection_menu)
+        selection_popover = Gtk.Popover()
+        self.selection_menu.set_popover(selection_popover)
         delete_button = self.icon_button(
             "user-trash-symbolic",
             "Delete selected project, note, or line (Delete)",
             self.on_delete_selected,
         )
         delete_button.add_css_class("destructive-action")
-        right_tools.append(delete_button)
+        selection_popover.set_child(delete_button)
+        delete_button.connect("clicked", lambda _button: selection_popover.popdown())
         self.delete_button = delete_button
-        right_tools.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-        right_tools.append(self.icon_button("zoom-in-symbolic", "Zoom in", lambda _button: self.canvas.zoom_by(1.16)))
-        right_tools.append(self.icon_button("zoom-out-symbolic", "Zoom out", lambda _button: self.canvas.zoom_by(1 / 1.16)))
-        right_tools.append(self.icon_button("view-refresh-symbolic", "Reset view", self.on_zoom_reset))
+        self.connect_hint = Gtk.Label(label="Drag from the prerequisite to the note that depends on it.")
+        self.connect_hint.set_visible(False)
+        graph_page.insert_child_after(self.connect_hint, toolbar)
+        view_tools = Gtk.Box(spacing=4)
+        view_tools.set_halign(Gtk.Align.END)
+        graph_page.append(view_tools)
+        view_tools.append(self.icon_button("zoom-out-symbolic", "Zoom out", lambda _button: self.canvas.zoom_by(1 / 1.16)))
+        view_tools.append(self.icon_button("zoom-in-symbolic", "Zoom in", lambda _button: self.canvas.zoom_by(1.16)))
+        fit = Gtk.Button(label="Fit to view")
+        fit.connect("clicked", lambda _button: self.canvas.fit_to_nodes())
+        view_tools.append(fit)
 
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.on_window_key_pressed)
@@ -1818,8 +1836,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.current_graph_id = graph_id
         self.set_finished_project_mode(self.store.is_graph_archived(graph_id))
         self.watch_markdown_file(graph_id)
-        self.nodes = self.store.nodes(graph_id)
-        self.edges = self.store.edges(graph_id)
+        title, self.nodes, self.edges = self.store.read_graph(graph_id)
+        self.project_subtitle.set_text(title)
         valid_edges = {(edge.from_node_id, edge.to_node_id) for edge in self.edges}
         if self.selected_edge not in valid_edges:
             self.selected_edge = None
@@ -1832,7 +1850,21 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         if fit:
             GLib.idle_add(lambda: (self.canvas.fit_to_nodes(), False)[1])
         self.sync_markdown_editor_with_graph(graph_id)
+        self.refresh_selection_actions()
         self.persist_last_focus()
+
+    def refresh_selection_actions(self) -> None:
+        project = self.selection_scope == "graph"
+        node = self.node_by_id(self.selected_node_id) if not project and not self.selected_edge else None
+        editable = self.add_note_button.get_sensitive()
+        label = "Mark done"
+        if node:
+            label = "Finish project" if node.is_goal else ("Reopen" if node.status == "done" else label)
+        self.done_button.set_label(label)
+        self.done_button.set_sensitive(editable and node is not None)
+        target = "project" if project else ("connection" if self.selected_edge else "note")
+        self.delete_button.set_label(f"Delete {target}")
+        self.selection_menu.set_sensitive(bool(editable and (project or self.selected_edge or (node and not node.is_goal))))
 
     def set_finished_project_mode(self, finished: bool) -> None:
         if finished and self.link_button.get_active():
@@ -1909,12 +1941,15 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
             self.link_source_id = None
             self.link_button.set_active(False)
             self.load_graph(graph_id, fit=True)
+        else:
+            self.refresh_selection_actions()
 
     def on_graph_row_activated(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
         graph_id = getattr(row, "graph_id", None)
         if isinstance(graph_id, int):
             self.finish_inline_node_edit(True)
             self.selection_scope = "graph"
+            self.refresh_selection_actions()
 
     def on_finished_graph_row_selected(
         self,
@@ -1947,6 +1982,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         if isinstance(graph_id, int):
             self.finish_inline_node_edit(True)
             self.selection_scope = "graph"
+            self.refresh_selection_actions()
 
     def on_new_graph(self, _button: Gtk.Button) -> None:
         graph_id = self.store.create_graph("New Thought Map")
@@ -2192,7 +2228,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
             return
 
         self.sidebar_scroller.set_visible(True)
-        self.paned.set_position(max(352, self.sidebar_width))
+        self.paned.set_position(self.sidebar_width)
         button.set_tooltip_text("Hide project list")
 
     def on_window_key_pressed(
@@ -2268,6 +2304,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         else:
             self.selected_node_id = node_id
         self.canvas.set_selected_node(self.selected_node_id)
+        self.refresh_selection_actions()
         self.persist_last_focus()
 
     def on_canvas_blank_clicked(self) -> None:
@@ -2282,6 +2319,8 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.canvas.set_selected_node(None)
         self.canvas.set_selected_edge(None)
 
+        self.refresh_selection_actions()
+
     def on_canvas_edge_clicked(self, from_node_id: int, to_node_id: int) -> None:
         self.finish_inline_node_edit(True)
         self.selection_scope = "canvas"
@@ -2289,6 +2328,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.selected_edge = (from_node_id, to_node_id)
         self.canvas.set_selected_node(None)
         self.canvas.set_selected_edge(self.selected_edge)
+        self.refresh_selection_actions()
 
     def on_canvas_edge_requested(self, from_node_id: int, to_node_id: int) -> None:
         self.finish_inline_node_edit(True)
@@ -2351,6 +2391,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
         self.load_graph(self.current_graph_id)
 
     def on_link_toggled(self, button: Gtk.ToggleButton) -> None:
+        self.connect_hint.set_visible(button.get_active())
         self.finish_inline_node_edit(True)
         if (
             button.get_active()
@@ -2635,6 +2676,7 @@ class ThoughtBreakerWindow(Adw.ApplicationWindow):
 
         self.selected_node_id = node.id
         self.canvas.set_selected_node(node.id)
+        self.refresh_selection_actions()
         self.persist_last_focus()
 
         editor = Gtk.TextView()

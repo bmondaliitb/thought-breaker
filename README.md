@@ -97,3 +97,28 @@ Validate the source, desktop metadata, and AppStream metadata with:
 ```bash
 make check
 ```
+
+## Install locally
+
+Install to `/usr/local` (using `sudo` when needed):
+
+```bash
+./scripts/install.sh
+```
+
+Install only for the current user:
+
+```bash
+./scripts/install.sh --user
+```
+
+## Build a Debian package
+
+On Debian or Ubuntu, build the package with:
+
+```bash
+./scripts/build-deb.sh
+```
+
+The package is written to `dist/thought-breaker_0.1.4_all.deb`. Install it with
+`sudo apt install ./dist/thought-breaker_0.1.4_all.deb`.
